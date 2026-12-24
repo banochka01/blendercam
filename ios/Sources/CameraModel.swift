@@ -39,7 +39,7 @@ struct RemoteState: Equatable {
     var smooth = 0.3
     var flySpeed = 2.0
     var torch = false
-    var torchPower = 60.0
+    var torchPower = 200.0
     var takes: [Take] = []
     var lockX = false, lockY = false, lockZ = false
     var lockPan = false, lockTilt = false, level = false

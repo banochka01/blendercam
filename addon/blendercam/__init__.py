@@ -66,7 +66,7 @@ class BlenderCamSettings(bpy.types.PropertyGroup):
     torch: BoolProperty(
         name="Фонарик", description="Свет рядом с объективом, как у телефона. Идёт за рукой, а не за сглаженной камерой")
     torch_power: FloatProperty(
-        name="Яркость фонарика", default=60.0, min=0.0, max=10000.0, soft_min=1.0, soft_max=500.0, unit='POWER')
+        name="Яркость фонарика", default=200.0, min=0.0, max=10000.0, soft_min=1.0, soft_max=2000.0, unit='POWER')
     record_sound: BoolProperty(
         name="Звук при записи", default=True,
         description="Проигрывать звук сцены во время записи дубля")
@@ -79,6 +79,15 @@ class BlenderCamSettings(bpy.types.PropertyGroup):
         ('640', "640", ""), ('960', "960", ""), ('1280', "1280", ""), ('1920', "1920", "")])
     stream_fps: IntProperty(name="Кадров в секунду", default=30, min=5, max=60)
     stream_quality: IntProperty(name="Качество", default=75, min=30, max=95)
+    stream_shading: EnumProperty(
+        name="Вид", default='VIEW', items=[
+            ('VIEW', "Как в 3D-виде", "То же, что в окне Blender"),
+            ('SOLID', "Сплошной", "Быстрее всего"),
+            ('MATERIAL', "Материалы", ""),
+            ('RENDERED', "Рендер", "Со светом сцены. Само окно Blender можно оставить в лёгком режиме, так быстрее")])
+    stream_samples: IntProperty(
+        name="Сэмплы EEVEE", default=1, min=1, max=16,
+        description="Больше: меньше шума, но реже кадры. Рендер и 3D-вид это не меняет")
     hide_overlays: BoolProperty(name="Скрывать оверлеи", default=True)
     extend_range: BoolProperty(
         name="Продлевать диапазон", default=True,
@@ -214,7 +223,7 @@ class BLENDERCAM_PT_stream(bpy.types.Panel):
         layout.use_property_decorate = False
         settings = context.scene.blendercam
         layout.active = settings.stream
-        for name in ("stream_size", "stream_fps", "stream_quality", "hide_overlays"):
+        for name in ("stream_shading", "stream_size", "stream_fps", "stream_quality", "stream_samples", "hide_overlays"):
             layout.prop(settings, name)
         layout.label(text="Кодек: H.264" if video.available else "Кодек: JPEG", icon='INFO')
 

@@ -493,6 +493,18 @@ def torch():
     assert math.degrees(beam().angle(look())) < .3
     settings.smooth = .5
 
+    # The phone can show the lit scene while the window stays in solid mode
+    space = next(a for a in bpy.context.window_manager.windows[0].screen.areas if a.type == 'VIEW_3D').spaces.active
+    look, samples, seen = space.shading.type, scene.eevee.taa_samples, phone.frames
+    settings.stream_shading = 'RENDERED'
+    yield 5  # shaders compile
+    seen = phone.frames
+    yield 2
+    print("rendered frames", phone.frames - seen)
+    assert phone.frames - seen > 5 and not mod.engine.error, mod.engine.error
+    assert (space.shading.type, scene.eevee.taa_samples) == (look, samples)
+    settings.stream_shading = 'VIEW'
+
     # Switched on in the middle of a take
     phone.send({"t": "set", "torch": False})
     yield .3

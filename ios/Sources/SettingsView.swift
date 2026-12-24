@@ -67,7 +67,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("Фонарик", isOn: model.binding("torch", \.torch))
                     LabeledContent("Яркость") {
-                        LogSlider(title: "Яркость фонарика", value: model.binding("torchPower", \.torchPower), range: 1...500)
+                        LogSlider(title: "Яркость фонарика", value: model.binding("torchPower", \.torchPower), range: 1...2000)
                         Text("\(Int(model.state.torchPower.rounded())) Вт")
                             .monospacedDigit().frame(width: 72, alignment: .trailing)
                     }

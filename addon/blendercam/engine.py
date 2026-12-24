@@ -157,6 +157,8 @@ class Engine:
         self.home = None
         self.offscreen = None
         self.next_frame = 0.0
+        self.cost = 0.0  # seconds the last picture took
+        self.waiting = None  # a pose not on the camera yet
         self.sent_state = None
         self.next_state = 0.0
         self.error = ""
@@ -209,9 +211,10 @@ class Engine:
                 if data.get("t") == "takeSmooth":
                     smooth = data  # a slider being dragged: only the last value matters
                     continue
-                if pose and camera:  # commands act on the current camera, so apply it first
+                pose = pose or self.waiting
+                if pose and camera and not self.hold:  # commands act on the current camera, so apply it first
                     self._apply(camera, pose)
-                    pose = None
+                pose = self.waiting = None
                 try:
                     self._on_message(data, scene, settings, camera)
                 except (TypeError, ValueError, KeyError, OverflowError):
@@ -253,19 +256,24 @@ class Engine:
                 camera.data.lens = self.take.lens
             if self.take.focus is not None:
                 camera.data.dof.focus_distance = self.take.focus
-        if pose and camera and not self.hold:
-            self._apply(camera, pose)
-        if camera:
-            self._shine(scene, settings, camera)
-
         now = time.monotonic()
-        if camera and settings.stream and now >= self.next_frame \
-                and self.server.wants_frame() and not self.encoder.busy:
+        due = (camera and settings.stream and now >= self.next_frame
+               and self.server.wants_frame() and not self.encoder.busy)
+        self.waiting = pose or self.waiting
+        # Every move redraws Blender's own window. In a heavy scene move once per picture instead.
+        if due or self.cost < 0.04 or now > self.next_frame + 0.1:
+            if self.waiting and camera and not self.hold:
+                self._apply(camera, self.waiting)
+            self.waiting = None
+            if camera:
+                self._shine(scene, settings, camera)
+
+        if due:
             began = time.perf_counter()
             self._capture(scene, settings, camera)
-            cost = time.perf_counter() - began
-            # Heavy scenes: never spend more than about half the time on the viewfinder.
-            self.next_frame = now + max(1 / settings.stream_fps - TICK / 2, 2 * cost)
+            self.cost = time.perf_counter() - began
+            # Heavy scenes: leave Blender some time of its own.
+            self.next_frame = now + max(1 / settings.stream_fps - TICK / 2, min(1.3 * self.cost, 0.5))
         if now >= self.next_state and self.server.connected:
             self.next_state = now + 0.1
             state = self._state(scene, settings, camera)
@@ -571,11 +579,19 @@ class Engine:
             self._free_offscreen()
         if not self.offscreen:
             self.offscreen = gpu.types.GPUOffScreen(*size)
+        # EEVEE would draw every viewport sample for each picture.
+        eevee, samples = scene.eevee, scene.eevee.taa_samples
+        if samples != settings.stream_samples:
+            eevee.taa_samples = settings.stream_samples
         layer = window.view_layer
         layer.update()
         projection = camera.calc_matrix_camera(layer.depsgraph, x=size[0], y=size[1])
         overlay = space.overlay
         hide = settings.hide_overlays and overlay.show_overlays
+        shading, look = space.shading, space.shading.type
+        change = settings.stream_shading not in ('VIEW', look)
+        if change:
+            shading.type = settings.stream_shading
         if hide:
             overlay.show_overlays = False
         try:
@@ -586,6 +602,10 @@ class Engine:
         finally:
             if hide:
                 overlay.show_overlays = True
+            if change:
+                shading.type = look
+            if eevee.taa_samples != samples:
+                eevee.taa_samples = samples
         pixels = np.asarray(self.offscreen.texture_color.read(), dtype=np.uint8)
         self.encoder.submit(pixels.reshape(size[1], size[0], 4), settings.stream_quality,
                             settings.stream_fps)
