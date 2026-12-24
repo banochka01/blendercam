@@ -139,7 +139,8 @@ final class Tracker: NSObject, ARSessionDelegate {
         guard let buffer else { return nil }
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        let luma = Int32(40 + 80 * time.truncatingRemainder(dividingBy: 2))
+        // One step of grey is a hundredth of a second, half of what the test tolerates.
+        let luma = Int32(25 + 100 * time.truncatingRemainder(dividingBy: 2))
         for (plane, value) in [(0, luma), (1, 128)] {
             memset(CVPixelBufferGetBaseAddressOfPlane(buffer, plane), value,
                    CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) * CVPixelBufferGetHeightOfPlane(buffer, plane))
