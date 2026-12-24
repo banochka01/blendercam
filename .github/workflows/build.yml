@@ -1,0 +1,95 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  addon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test_core.py
+      - name: Pack the extension
+        run: |
+          mkdir dist
+          cd addon/blendercam
+          zip -r ../../dist/blendercam-addon.zip . -x '*__pycache__*'
+      - uses: actions/upload-artifact@v4
+        with: {name: addon, path: dist/}
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: which xcodegen || brew install xcodegen
+      - run: cd ios && xcodegen
+      - name: Build the unsigned IPA
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project ios/BlenderCam.xcodeproj -scheme BlenderCam -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee build.log | grep -E 'error:|warning:|BUILD' \
+            || { grep -E 'error:' build.log | sort -u | head -8 | sed 's/^/::error::/'; exit 1; }
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/BlenderCam.app dist/Payload/
+          plutil -p dist/Payload/BlenderCam.app/Info.plist
+          cd dist && zip -qry BlenderCam-unsigned.ipa Payload && rm -r Payload
+      - uses: actions/upload-artifact@v4
+        with: {name: ipa, path: dist/}
+
+  simulator:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: which xcodegen || brew install xcodegen
+      - run: cd ios && xcodegen
+      - name: Build and drive the app
+        run: |
+          set -o pipefail
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)['devices']
+          print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot "$DEVICE"
+          xcodebuild -project ios/BlenderCam.xcodeproj -scheme BlenderCam -configuration Debug \
+            -destination "id=$DEVICE" -derivedDataPath build CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 \
+            || { grep -E 'error:' build.log | sort -u | head -8 | sed 's/^/::error::/'; exit 1; }
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/BlenderCam.app
+          mkdir shots
+          app() { xcrun simctl launch --terminate-running-process "$DEVICE" app.blendercam.ios "$@"; }
+          shot() { sleep "$1"; xcrun simctl io "$DEVICE" screenshot "shots/$2.png"; }
+          app; shot 15 connect
+          python3 tests/fake_blender.py 75 > server.log 2>&1 &
+          SERVER=$!
+          app -host 127.0.0.1 -port 8765 -code 123456 -autoconnect YES; shot 12 live
+          app -host 127.0.0.1 -port 8765 -code 123456 -autoconnect YES -showSettings YES; shot 12 settings
+          wait $SERVER || { cat server.log; echo "::error::$(tail -1 server.log)"; exit 1; }
+          cat server.log; echo "::notice::$(tail -1 server.log)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: screenshots, path: shots/}
+
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [addon, ios, simulator]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: dist, merge-multiple: true}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v0.1.${{ github.run_number }}" dist/*.zip dist/*.ipa dist/*.png \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BlenderCam 0.1.${{ github.run_number }}" \
+            --notes "BlenderCam-unsigned.ipa: приложение, подпиши своим сертификатом. blendercam-addon.zip: аддон для Blender 5."

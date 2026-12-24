@@ -1,0 +1,44 @@
+name: BlenderCam
+options:
+  bundleIdPrefix: app.blendercam
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: ru
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: app.blendercam.ios
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  BlenderCam:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - Resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: BlenderCam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIRequiredDeviceCapabilities: [arm64, arkit]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIStatusBarHidden: true
+        UIUserInterfaceStyle: Dark
+        NSCameraUsageDescription: Камера нужна, чтобы отслеживать движение телефона. Изображение с неё никуда не передаётся.
+        NSLocalNetworkUsageDescription: Нужно для связи с Blender на компьютере в этой же сети.
+schemes:
+  BlenderCam:
+    build:
+      targets:
+        BlenderCam: all
