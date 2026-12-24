@@ -180,6 +180,25 @@ def basics():
     near([moved], [2 * phone.pos[0]], .1)
     near([cam.data.lens, phone.state["lens"]], [35, 35])
 
+    assert phone.state["ortho"] is False
+    cam.data.type = 'ORTHO'
+    yield .4
+    assert phone.state["ortho"] is True
+    cam.data.type = 'PERSP'
+
+    # Walking forward goes where the camera looks
+    before = cam.location.copy()
+    ahead = cam.matrix_world.to_quaternion() @ Vector((0, 0, -1))
+    origin = phone.pos[2]
+    for _ in range(20):
+        phone.pos[2] -= .02
+        yield .02
+    yield .3
+    step = cam.location - before
+    print("forward", step.length, "phone", origin - phone.pos[2])
+    near([step.dot(ahead)], [2 * .4], .02)
+    near([step.length], [2 * .4], .02)
+
     phone.send({"t": "home"})
     yield .3
     near(cam.location, home.translation)

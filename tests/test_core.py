@@ -63,6 +63,17 @@ class RigTest(unittest.TestCase):
         self.near(rotate(q, (0, 0, -1)), (-1, 0, 0))
         self.near(r.feed(.1, rotate(phone, (0, 0, -2)), phone)[0], (-2, 0, 0))
 
+    def test_forward_follows_the_view(self):
+        for turn in (0, 50, 170, -100):
+            for tilt in (-40, 0, 30):
+                for heading in (0, 90, -135):
+                    phone = rig.qmul(about((0, 1, 0), turn), about((1, 0, 0), tilt))
+                    r = self.make(rig.compose(math.radians(heading), math.pi / 2, 0))
+                    r.scale = 4
+                    r.feed(0, (0, 0, 0), phone)
+                    loc, q = r.feed(.1, rotate(phone, (0, 0, -.5)), phone)
+                    self.near(loc, rotate(q, (0, 0, -2)))
+
     def test_phone_turns(self):
         r = self.make()
         r.feed(0, (0, 0, 0), IDENT)

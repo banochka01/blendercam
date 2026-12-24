@@ -587,7 +587,7 @@ class Engine:
                 {"id": takes.info(a)["id"], "name": a.name, "seconds": round(takes.info(a)["seconds"], 1),
                  "clip": "clip" in takes.info(a), "active": a == used,
                  "smooth": a.blendercam_smooth} for a in takes.of_camera(camera)]
-            state.update(lens=camera.data.lens, dof=dof.use_dof, focus=dof.focus_distance,
+            state.update(ortho=camera.data.type == 'ORTHO', lens=camera.data.lens, dof=dof.use_dof, focus=dof.focus_distance,
                          focusObject=dof.focus_object.name if dof.focus_object else None)
         return state
 

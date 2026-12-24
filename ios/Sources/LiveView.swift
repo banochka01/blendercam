@@ -1,10 +1,10 @@
 import SwiftUI
 
 struct LiveView: View {
-    private enum Dial { case lens, focus, smooth }
+    private enum Dial { case lens, focus, move, smooth }
 
     @EnvironmentObject private var model: CameraModel
-    @State private var dial = Dial.lens
+    @State private var dial = Self.testDial ? Dial.move : .lens
     @State private var showsSettings = UserDefaults.standard.bool(forKey: "showSettings")
     @State private var showsTakes = UserDefaults.standard.bool(forKey: "showTakes")
     @State private var tapPoint: CGPoint?
@@ -12,6 +12,9 @@ struct LiveView: View {
     @AppStorage("safe") private var safe = false
     @AppStorage("crop") private var crop = CropGuide.none
     @AppStorage("sticks") private var sticks = true
+
+    /// Lets the simulator test open the movement dial.
+    private static let testDial = UserDefaults.standard.bool(forKey: "showMove")
 
     var body: some View {
         HStack(spacing: 12) {
@@ -44,6 +47,7 @@ struct LiveView: View {
         .sheet(isPresented: $showsTakes) { TakesView() }
         .onChange(of: model.state.rec) { if $0, dial == .smooth { dial = .lens } }
         .onChange(of: model.activeTake?.id) { id in
+            if Self.testDial { return }
             if id != nil { dial = .smooth } else if dial == .smooth { dial = .lens }
         }
     }
@@ -59,6 +63,9 @@ struct LiveView: View {
             }
             Text(model.state.camera ?? "Нет камеры").foregroundStyle(.secondary).lineLimit(1)
             Spacer()
+            if dial == .move {
+                Text("Телефон сдвинут на \(String(format: "%.2f", model.moved)) м").foregroundStyle(.secondary).lineLimit(1)
+            }
             if let progress = model.uploadProgress {
                 Text("Видео \(Int(progress * 100)) %").foregroundStyle(.secondary)
             }
@@ -80,14 +87,23 @@ struct LiveView: View {
     private var warning: String? {
         if model.isReconnecting { return "Нет связи, переподключаюсь" }
         switch model.tracking {
-        case .normal: return nil
+        case .normal: return stuck
         case .starting: return "Поводи телефоном по сторонам"
         case .tooDark: return "Слишком темно"
         case .tooFast: return "Слишком быстро"
-        case .noDetail: return "Наведи на что-нибудь с деталями"
+        case .noDetail: return "Вижу только поворот, наведи на что-нибудь с деталями"
         case .denied: return "Нет доступа к камере. Включи его в Настройках iOS"
         case .unsupported: return "Отслеживание недоступно"
         }
+    }
+
+    /// Reasons why walking does not show in the picture although tracking is fine.
+    private var stuck: String? {
+        let state = model.state
+        if state.camera == nil || state.hold { return nil }
+        if state.ortho { return "Камера без перспективы: шаг вперёд не виден" }
+        let locked = [(state.lockX, "X"), (state.lockY, "Y"), (state.lockZ, "Z")].filter { $0.0 }.map { $0.1 }
+        return locked.isEmpty ? nil : "Не двигается по " + locked.joined(separator: ", ")
     }
 
     // MARK: Viewfinder
@@ -180,10 +196,11 @@ struct LiveView: View {
             Picker("Регулятор", selection: $dial) {
                 Text("Объектив").tag(Dial.lens)
                 Text("Фокус").tag(Dial.focus)
+                Text("Ход").tag(Dial.move)
                 if showsTakeDial { Text("Дубль").tag(Dial.smooth) }
             }
             .pickerStyle(.segmented)
-            .frame(width: showsTakeDial ? 225 : 170)
+            .frame(width: showsTakeDial ? 280 : 210)
             switch dial {
             case .lens:
                 LogSlider(title: "Фокусное расстояние", value: model.binding("lens", \.lens), range: 10...300)
@@ -200,6 +217,9 @@ struct LiveView: View {
                 focusMark(1, "B")
                 Text(model.state.focusObject ?? String(format: model.state.focus < 10 ? "%.2f м" : "%.1f м", model.state.focus))
                     .dialValue()
+            case .move:
+                LogSlider(title: "Ход камеры", value: model.binding("scale", \.scale), range: 0.1...100)
+                Text(String(format: model.state.scale < 10 ? "%.1f×" : "%.0f×", model.state.scale)).dialValue()
             case .smooth:
                 Slider(value: Binding(get: { model.activeTake?.smooth ?? 0 }, set: { model.setTakeSmooth($0) }),
                        in: 0...1) { Text("Сглаживание дубля") }

@@ -79,6 +79,7 @@ jobs:
           app -scan "$LINK" -autorecord YES -crop 2.39:1; shot 20 live; sleep 10
           app -scan "$LINK" -showSettings YES; shot 12 settings
           app -scan "$LINK" -showTakes YES; shot 12 takes
+          app -scan "$LINK" -showMove YES; shot 12 move
           touch stop
           wait $SERVER || { cat server.log; echo "::error::$(tail -5 server.log | tr '\n' ' ')"; exit 1; }
           cat server.log; echo "::notice::$(tail -1 server.log)"
@@ -98,6 +99,6 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.2.${{ github.run_number }}" dist/*.zip dist/*.ipa dist/*.png \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BlenderCam 0.2.${{ github.run_number }}" \
+          gh release create "v0.3.${{ github.run_number }}" dist/*.zip dist/*.ipa dist/*.png \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BlenderCam 0.3.${{ github.run_number }}" \
             --notes "BlenderCam-unsigned.ipa: приложение, подпиши своим сертификатом. blendercam-addon.zip: аддон для Blender 5."

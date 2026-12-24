@@ -12,8 +12,8 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Масштаб") {
-                        LogSlider(title: "Масштаб", value: model.binding("scale", \.scale), range: 0.1...100)
+                    LabeledContent("Ход камеры") {
+                        LogSlider(title: "Ход камеры", value: model.binding("scale", \.scale), range: 0.1...100)
                         Text(String(format: model.state.scale < 10 ? "%.1f×" : "%.0f×", model.state.scale))
                             .monospacedDigit().frame(width: 56, alignment: .trailing)
                     }
@@ -33,7 +33,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Движение")
                 } footer: {
-                    Text("Масштаб 10× превращает один метр в комнате в десять метров сцены. Дубль записывается без сглаживания, его плавность можно выбрать потом.")
+                    Text("Ход 10× превращает один метр в комнате в десять метров сцены. Дубль записывается без сглаживания, его плавность можно выбрать потом.")
                 }
                 Section {
                     Picker("Отсчёт перед записью", selection: model.$countdownLength) {
@@ -44,7 +44,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Запись")
                 } footer: {
-                    Text("Видео отправится в Blender и встанет фоном камеры, а её движение и объектив совпадут с ним. Для совпадения оставь масштаб 1× и не пользуйся блокировками и джойстиками.")
+                    Text("Видео отправится в Blender и встанет фоном камеры, а её движение и объектив совпадут с ним. Для совпадения оставь ход 1× и не пользуйся блокировками и джойстиками.")
                 }
                 .disabled(model.state.rec)
                 Section("Разметка кадра") {

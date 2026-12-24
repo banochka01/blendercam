@@ -55,7 +55,7 @@ class BlenderCamSettings(bpy.types.PropertyGroup):
         name="Камера", type=bpy.types.Object, poll=lambda self, obj: obj.type == 'CAMERA',
         description="Если пусто, используется активная камера сцены")
     scale: FloatProperty(
-        name="Масштаб", default=1.0, min=0.01, max=1000.0, soft_min=0.1, soft_max=100.0,
+        name="Ход камеры", default=1.0, min=0.01, max=1000.0, soft_min=0.1, soft_max=100.0,
         description="Сколько единиц Blender проходит камера на метр движения телефона")
     smooth: FloatProperty(
         name="Сглаживание", default=0.3, min=0.0, max=1.0, subtype='FACTOR',
@@ -165,6 +165,8 @@ class BLENDERCAM_PT_main(bpy.types.Panel):
         layout.prop(settings, "camera")
         if not (settings.camera or context.scene.camera):
             layout.label(text="В сцене нет камеры", icon='ERROR')
+        elif (settings.camera or context.scene.camera).data.type == 'ORTHO':
+            layout.label(text="Камера без перспективы: шаг вперёд не виден", icon='ERROR')
         layout.operator("blendercam.home", icon='LOOP_BACK')
 
         col = layout.column()

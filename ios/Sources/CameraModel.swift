@@ -1,3 +1,4 @@
+import simd
 import SwiftUI
 import UIKit
 
@@ -30,6 +31,7 @@ struct RemoteState: Equatable {
     var frame = 1
     var fps = 24.0
     var lens = 50.0
+    var ortho = false
     var dof = false
     var focus = 10.0
     var focusObject: String?
@@ -59,6 +61,8 @@ final class CameraModel: ObservableObject {
     /// Distances for focus pulls.
     @Published var focusMarks: [Double?] = [nil, nil]
     @Published private(set) var tracking = Tracker.Status.starting
+    /// Metres between the phone and the place where tracking began.
+    @Published private(set) var moved = 0.0
     @Published private(set) var toast: String?
     @Published private(set) var error: String?
     @Published private(set) var isConnecting = false
@@ -232,8 +236,15 @@ final class CameraModel: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = true
             updateOrientation()
             let link = self.link
-            tracker.onPose = { time, position, rotation, tracking in
+            var shown = 0.0
+            tracker.onPose = { [weak self] time, position, rotation, tracking in
                 link?.send(time: time, position: position, rotation: rotation, tracking: tracking)
+                guard time - shown > 0.2 else { return }
+                shown = time
+                let distance = Double(simd_length(position))
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.moved = distance }
+                }
             }
             tracker.start()
             uploading = nil
@@ -349,6 +360,7 @@ final class CameraModel: ObservableObject {
         take("frame", \.frame)
         take("fps", \.fps)
         take("lens", \.lens)
+        take("ortho", \.ortho)
         take("dof", \.dof)
         take("focus", \.focus)
         take("scale", \.scale)

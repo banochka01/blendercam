@@ -22,7 +22,7 @@ encoder = None
 state = {"t": "state", "camera": "Camera", "rec": False, "hold": False, "playing": False, "frame": 1,
          "fps": 24, "video": True, "scale": 1.0, "smooth": 0.3, "lockX": False, "lockY": False,
          "lockZ": True, "lockPan": False, "lockTilt": False, "level": True, "lens": 35.0,
-         "dof": True, "focus": 4.2, "focusObject": None, "flySpeed": 2.0,
+         "ortho": False, "dof": True, "focus": 4.2, "focusObject": None, "flySpeed": 2.0,
          "takes": [{"id": "a", "name": "BlenderCam 001", "seconds": 12.4, "clip": False, "active": False, "smooth": .3},
                    {"id": "b", "name": "BlenderCam 002", "seconds": 7.1, "clip": True, "active": True, "smooth": .45}]}
 
@@ -82,4 +82,4 @@ while time.monotonic() < end and not os.path.exists(sys.argv[1]):
         server.send_json(state)
     time.sleep(1 / 30)
 print("poses", poses, "frames", frames, "takes", takes, "clips", clips, "visits", visits)
-sys.exit(0 if poses > 300 and frames > 100 and takes == clips == 1 and visits == 3 else 1)
+sys.exit(0 if poses > 300 and frames > 100 and takes == clips == 1 and visits == 4 else 1)
