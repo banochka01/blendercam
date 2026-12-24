@@ -72,13 +72,14 @@ jobs:
           app() { xcrun simctl launch --terminate-running-process "$DEVICE" app.blendercam.ios "$@"; }
           shot() { sleep "$1"; xcrun simctl io "$DEVICE" screenshot "shots/$2.png"; }
           app; shot 15 connect
-          venv/bin/python tests/fake_blender.py 90 > server.log 2>&1 &
+          venv/bin/python tests/fake_blender.py stop > server.log 2>&1 &
           SERVER=$!
           # The first address in the "QR code" leads nowhere, the app has to move on to the second.
           LINK='blendercam://c?h=10.255.255.1,127.0.0.1&p=8765&k=123456'
-          app -scan "$LINK" -autorecord YES -crop 2.39:1; shot 20 live
+          app -scan "$LINK" -autorecord YES -crop 2.39:1; shot 20 live; sleep 10
           app -scan "$LINK" -showSettings YES; shot 12 settings
           app -scan "$LINK" -showTakes YES; shot 12 takes
+          touch stop
           wait $SERVER || { cat server.log; echo "::error::$(tail -5 server.log | tr '\n' ' ')"; exit 1; }
           cat server.log; echo "::notice::$(tail -1 server.log)"
       - uses: actions/upload-artifact@v4

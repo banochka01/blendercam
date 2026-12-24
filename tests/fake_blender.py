@@ -1,6 +1,6 @@
 """Plays Blender for the app in the iOS simulator: real server and encoder, canned picture.
 
-python tests/fake_blender.py SECONDS    exits 0 if the app behaved
+python tests/fake_blender.py STOP_FILE    runs until the file appears, exits 0 if the app behaved
 """
 import os
 import pathlib
@@ -45,9 +45,9 @@ def check_clip(meta, path):
     os.remove(path)
 
 
-poses, frames, clips, takes, last = 0, 0, 0, 0, None
-end = time.monotonic() + float(sys.argv[1])
-while time.monotonic() < end:
+poses, frames, clips, takes, visits, last = 0, 0, 0, 0, 0, None
+end = time.monotonic() + 600
+while time.monotonic() < end and not os.path.exists(sys.argv[1]):
     while server.inbox:
         kind, data = server.inbox.popleft()
         if kind == "pose":
@@ -63,6 +63,7 @@ while time.monotonic() < end:
             clips += 1
         elif kind == "connected":
             print(kind, data, flush=True)
+            visits += 1
             encoder = video.H264Encoder(960, 540, 30, 75)
         elif kind == "json":
             print(data, flush=True)
@@ -80,5 +81,5 @@ while time.monotonic() < end:
         state["frame"] += 1
         server.send_json(state)
     time.sleep(1 / 30)
-print("poses", poses, "frames", frames, "takes", takes, "clips", clips)
-sys.exit(0 if poses > 300 and frames > 100 and takes == clips == 1 else 1)
+print("poses", poses, "frames", frames, "takes", takes, "clips", clips, "visits", visits)
+sys.exit(0 if poses > 300 and frames > 100 and takes == clips == 1 and visits == 3 else 1)

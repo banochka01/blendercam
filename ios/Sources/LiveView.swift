@@ -42,6 +42,7 @@ struct LiveView: View {
         .background(.black)
         .sheet(isPresented: $showsSettings) { SettingsView() }
         .sheet(isPresented: $showsTakes) { TakesView() }
+        .onChange(of: model.state.rec) { if $0, dial == .smooth { dial = .lens } }
         .onChange(of: model.activeTake?.id) { id in
             if id != nil { dial = .smooth } else if dial == .smooth { dial = .lens }
         }
@@ -137,6 +138,8 @@ struct LiveView: View {
         .animation(.easeOut(duration: 0.2), value: model.toast)
     }
 
+    private var showsTakeDial: Bool { model.activeTake != nil && !model.state.rec }
+
     private var showsSticks: Bool { sticks && !model.state.hold && model.state.camera != nil }
 
     private func picture(_ content: some View, size: CGSize) -> some View {
@@ -177,10 +180,10 @@ struct LiveView: View {
             Picker("Регулятор", selection: $dial) {
                 Text("Объектив").tag(Dial.lens)
                 Text("Фокус").tag(Dial.focus)
-                if model.activeTake != nil { Text("Дубль").tag(Dial.smooth) }
+                if showsTakeDial { Text("Дубль").tag(Dial.smooth) }
             }
             .pickerStyle(.segmented)
-            .frame(width: model.activeTake == nil ? 170 : 225)
+            .frame(width: showsTakeDial ? 225 : 170)
             switch dial {
             case .lens:
                 LogSlider(title: "Фокусное расстояние", value: model.binding("lens", \.lens), range: 10...300)

@@ -14,6 +14,7 @@ struct ConnectView: View {
                         scans = true
                     } label: {
                         Label("Сканировать QR-код", systemImage: "qrcode.viewfinder")
+                            .foregroundStyle(model.isConnecting ? Color.secondary : .accent)
                     }
                     .disabled(model.isConnecting)
                 } footer: {
