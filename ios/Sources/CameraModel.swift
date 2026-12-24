@@ -76,6 +76,7 @@ final class CameraModel: ObservableObject {
     private let tracker = Tracker()
     private let recorder = ClipRecorder()
     private var isFilming = false
+    private var filmingSince = Date()
     private var upsideDown = false
     private var uploading: String?
     private var uploadAttempts: [String: Int] = [:]
@@ -379,6 +380,12 @@ final class CameraModel: ObservableObject {
         take("lockPan", \.lockPan)
         take("lockTilt", \.lockTilt)
         take("level", \.level)
+        // Blender may refuse to record, for example while the phone has not found its bearings.
+        // A busy Blender answers late, so only an answer counts, not the silence before it.
+        if isFilming, !new.rec, !state.rec, Date().timeIntervalSince(filmingSince) > 2 {
+            isFilming = false
+            recorder.cancel()
+        }
         if new.rec != state.rec {
             UIImpactFeedbackGenerator(style: new.rec ? .heavy : .medium).impactOccurred()
             link?.pauseUploads(new.rec)
@@ -444,14 +451,7 @@ final class CameraModel: ObservableObject {
         if films {
             isFilming = true
             recorder.start(id: id, fps: state.fps, upsideDown: upsideDown)
-            Task {
-                // Blender may refuse, for example while the phone has not found its bearings.
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if isFilming, !state.rec {
-                    isFilming = false
-                    recorder.cancel()
-                }
-            }
+            filmingSince = Date()
         }
         send(["t": "rec", "on": true, "id": id, "clip": films])
     }
@@ -509,6 +509,7 @@ final class CameraModel: ObservableObject {
         Task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             startRecording()
+            for _ in 0..<100 where !state.rec { try? await Task.sleep(nanoseconds: 100_000_000) }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             if state.rec { toggleRecording() }
         }

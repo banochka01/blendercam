@@ -81,7 +81,7 @@ jobs:
           app -scan "$LINK" -showTakes YES; shot 12 takes
           app -scan "$LINK" -showMove YES; shot 12 move
           touch stop
-          wait $SERVER || { cat server.log; echo "::error::$(tail -5 server.log | tr '\n' ' ')"; exit 1; }
+          wait $SERVER || { cat server.log; echo "::error::$(tail -12 server.log | tr '\n' ' ')"; exit 1; }
           cat server.log; echo "::notice::$(tail -1 server.log)"
       - uses: actions/upload-artifact@v4
         if: always()
