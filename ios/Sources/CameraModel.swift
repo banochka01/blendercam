@@ -76,7 +76,7 @@ final class CameraModel: ObservableObject {
     private let tracker = Tracker()
     private let recorder = ClipRecorder()
     private var isFilming = false
-    private var filmingSince = Date()
+    private var takeID = ""
     private var upsideDown = false
     private var uploading: String?
     private var uploadAttempts: [String: Int] = [:]
@@ -260,6 +260,12 @@ final class CameraModel: ObservableObject {
                 show(message["text"] as? String ?? "")
             } else if message["t"] as? String == "state" {
                 merge(message)
+            } else if message["t"] as? String == "recDenied" {
+                // Wait for this answer however long it takes: a busy Blender may confirm a take late.
+                if isFilming, !state.rec {
+                    isFilming = false
+                    recorder.cancel()
+                }
             } else if message["t"] as? String == "clipDone", let id = message["id"] as? String {
                 ClipRecorder.remove(id: id)
                 uploading = nil
@@ -380,12 +386,6 @@ final class CameraModel: ObservableObject {
         take("lockPan", \.lockPan)
         take("lockTilt", \.lockTilt)
         take("level", \.level)
-        // Blender may refuse to record, for example while the phone has not found its bearings.
-        // A busy Blender answers late, so only an answer counts, not the silence before it.
-        if isFilming, !new.rec, !state.rec, Date().timeIntervalSince(filmingSince) > 2 {
-            isFilming = false
-            recorder.cancel()
-        }
         if new.rec != state.rec {
             UIImpactFeedbackGenerator(style: new.rec ? .heavy : .medium).impactOccurred()
             link?.pauseUploads(new.rec)
@@ -447,13 +447,13 @@ final class CameraModel: ObservableObject {
 
     private func startRecording() {
         guard isLive, !isReconnecting else { return }
-        let id = UUID().uuidString
-        if films {
+        // A second tap before Blender has answered must not start another video.
+        if !isFilming { takeID = UUID().uuidString }
+        if films, !isFilming {
             isFilming = true
-            recorder.start(id: id, fps: state.fps, upsideDown: upsideDown)
-            filmingSince = Date()
+            recorder.start(id: takeID, fps: state.fps, upsideDown: upsideDown)
         }
-        send(["t": "rec", "on": true, "id": id, "clip": films])
+        send(["t": "rec", "on": true, "id": takeID, "clip": isFilming])
     }
 
     private func stopRecordingLocally() {

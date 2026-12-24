@@ -30,7 +30,7 @@ class Phone:
         self.lock = threading.Lock()
         self.state, self.toasts, self.frames, self.jpeg = {}, [], 0, b""
         self.pos, self.yaw, self.speed, self.open = [0, 0, 0], 0.0, 0.0, True
-        self.log, self.shake, self.kinds = [], 0.0, set()
+        self.log, self.shake, self.kinds, self.denied = [], 0.0, set(), 0
         import av
         self.av, self.decoder, self.picture = av, av.CodecContext.create("h264", "r"), None
         self.send({"t": "hello", "v": 2, "code": code, "name": "Fake", "video": ["h264"] if h264 else []})
@@ -84,6 +84,8 @@ class Phone:
                     self.state = m
                 elif m["t"] == "toast":
                     self.toasts.append(m["text"])
+                elif m["t"] == "recDenied":
+                    self.denied += 1
         except OSError:
             pass
 
@@ -453,7 +455,7 @@ def edges():
     assert phone.state["camera"] is None, phone.state
     phone.send({"t": "rec", "on": True})
     yield .3
-    assert phone.toasts and not mod.engine.error, mod.engine.error
+    assert phone.toasts and phone.denied == 1 and not mod.engine.error, mod.engine.error
     path = mod.engine.encoder.path
     bpy.ops.preferences.addon_disable(module=PKG)
     assert mod.engine is None and not os.path.exists(path)

@@ -367,6 +367,8 @@ class Engine:
             self.encoder.need_key = True
         elif not camera:
             self.toast("В сцене нет камеры")
+            if kind == "rec":
+                self.server.send_json({"t": "recDenied"})
         elif kind == "rec":
             if m.get("on") and not self.take:
                 self.start_take(scene, camera, str(m.get("id") or uuid.uuid4())[:64], bool(m.get("clip")))
@@ -486,6 +488,7 @@ class Engine:
             self.toggle_play()
         if self.tracking == 0:
             self.toast("Телефон ещё не видит окружение")
+            self.server.send_json({"t": "recDenied"})
             return
         self.set_hold(False, camera)
         self.take = take = Recording(scene, camera, take_id, with_clip)
