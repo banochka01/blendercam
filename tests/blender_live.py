@@ -1,6 +1,7 @@
 """End-to-end check inside a real Blender window, with a scripted phone.
 
-blender --factory-startup --python tests/blender_live.py -- OUTPUT_DIR
+blender --factory-startup --python tests/blender_live.py -- OUTPUT_DIR PART
+PART is basics, takes or edges; they are independent and can run at the same time.
 Expects the extension to be installed in the active profile.
 """
 import json
@@ -12,21 +13,27 @@ import sys
 import threading
 import time
 import traceback
+import wave
 
 import bpy
-from mathutils import Matrix
+import numpy as np
+from mathutils import Matrix, Vector
 
-OUT = sys.argv[sys.argv.index("--") + 1]
+OUT, PART = sys.argv[sys.argv.index("--") + 1:]
+PORT = 18765 + ["basics", "takes", "edges"].index(PART)
 PKG = "bl_ext.user_default.blendercam"
 
 
 class Phone:
-    def __init__(self, port, code):
+    def __init__(self, port, code, h264=True):
         self.s = socket.create_connection(("127.0.0.1", port), timeout=10)
         self.lock = threading.Lock()
         self.state, self.toasts, self.frames, self.jpeg = {}, [], 0, b""
         self.pos, self.yaw, self.speed, self.open = [0, 0, 0], 0.0, 0.0, True
-        self.send({"t": "hello", "v": 1, "code": code, "name": "Fake"})
+        self.log, self.shake, self.kinds = [], 0.0, set()
+        import av
+        self.av, self.decoder, self.picture = av, av.CodecContext.create("h264", "r"), None
+        self.send({"t": "hello", "v": 2, "code": code, "name": "Fake", "video": ["h264"] if h264 else []})
         threading.Thread(target=self.read, daemon=True).start()
         threading.Thread(target=self.poses, daemon=True).start()
 
@@ -42,7 +49,10 @@ class Phone:
             while self.open:
                 self.pos[0] += self.speed / 60
                 h = self.yaw / 2
-                self.raw(2, struct.pack("<d7fB", time.perf_counter(), *self.pos,
+                now = time.perf_counter()
+                self.log.append((now, *self.pos))
+                pos = (self.pos[0], self.pos[1] + self.shake * math.sin(now * 50), self.pos[2])
+                self.raw(2, struct.pack("<d7fB", now, *pos,
                                         0, math.sin(h), 0, math.cos(h), 2))
                 time.sleep(1 / 60)
         except OSError:
@@ -61,8 +71,12 @@ class Phone:
             while True:
                 n, kind = struct.unpack(">IB", exact(5))
                 data = exact(n - 1)
-                if kind == 3:
+                if kind in (3, 4):
+                    self.kinds.add(kind)
                     self.frames, self.jpeg = self.frames + 1, data
+                    if kind == 4:
+                        for f in self.decoder.decode(self.av.Packet(data)):
+                            self.picture = f
                     self.send({"t": "ack"})
                     continue
                 m = json.loads(data)
@@ -89,11 +103,11 @@ def fcurves(id_data):
     return {(c.data_path, c.array_index): c for c in bag.fcurves}
 
 
-def scenario():
+def start():
     if PKG not in bpy.context.preferences.addons:
         bpy.ops.preferences.addon_enable(module=PKG)
     prefs = bpy.context.preferences.addons[PKG].preferences
-    prefs.port, prefs.code = 18765, "424242"
+    prefs.port, prefs.code = PORT, "424242"
     mod = sys.modules[PKG + ".engine"]
     scene = bpy.context.scene
     cam = scene.camera
@@ -101,7 +115,12 @@ def scenario():
     settings.smooth = 0
     home = cam.matrix_world.copy()
     assert bpy.ops.blendercam.toggle() == {'FINISHED'}
-    phone = Phone(18765, "424242")
+    return scene, cam, settings, home, mod
+
+
+def basics():
+    scene, cam, settings, home, mod = start()
+    phone = Phone(PORT, "424242")
     yield 1.5
     print("addresses", mod.engine.addresses)
     assert mod.engine.phone == "Fake" and phone.state["camera"] == "Camera", phone.state
@@ -109,7 +128,45 @@ def scenario():
     count, began = phone.frames, time.perf_counter()
     yield 3
     print("viewfinder fps %.1f, %d bytes" % ((phone.frames - count) / (time.perf_counter() - began), len(phone.jpeg)))
-    assert phone.frames - count > 15
+    assert phone.frames - count > 15 and phone.kinds == {4}, phone.kinds
+    # Show the panel with the QR code to the outside checker
+    area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
+    phone.close()
+    yield .4
+    area.spaces.active.show_region_ui = True
+    yield .3
+    next(r for r in area.regions if r.type == 'UI').active_panel_category = "BlenderCam"
+    yield .8
+    bpy.ops.screen.screenshot(filepath=os.path.join(OUT, "panel.png"))
+    phone = Phone(PORT, "424242", h264=False)  # a phone without H.264 gets JPEG
+    yield 1
+    assert phone.kinds == {3}, phone.kinds
+    with open(os.path.join(OUT, "frame_jpeg.jpg"), "wb") as f:
+        f.write(phone.jpeg)
+    phone.close()
+    yield .4
+    phone = Phone(PORT, "424242")
+    yield 1
+    assert phone.kinds == {4} and phone.picture
+    phone.send({"t": "home"})
+    yield .3
+
+    # Flying
+    before, q0 = cam.location.copy(), cam.matrix_world.to_quaternion()
+    phone.send({"t": "fly", "x": 0, "y": 1, "z": 0})
+    yield 1
+    phone.send({"t": "fly", "x": 0, "y": 0, "z": 0})
+    yield .8
+    flown = cam.location - before
+    print("flown", flown.length)
+    assert 1.6 < flown.length < 2.6
+    ahead = q0 @ Vector((0, 0, -1))
+    assert flown.normalized().dot(ahead) > .99
+    now = cam.location.copy()
+    yield .3
+    near(cam.location, now, .001)
+    phone.send({"t": "home"})
+    yield .3
 
     before = cam.location.copy()
     phone.send({"t": "set", "scale": 2.0, "lens": 35.0})
@@ -134,8 +191,8 @@ def scenario():
     cam.matrix_world = home
     bpy.data.objects["Cube"].scale = 1, 1, 1.6
     yield .6
-    with open(os.path.join(OUT, "frame.jpg"), "wb") as f:  # taller cube, seen from above
-        f.write(phone.jpeg)
+    np.save(os.path.join(OUT, "frame_h264.npy"), phone.picture.reformat(
+        format="rgb24", src_colorspace="ITU709").to_ndarray())  # taller cube, seen from above
     phone.send({"t": "tapFocus", "x": .5, "y": .5})
     yield .3
     print("focus", cam.data.dof.focus_distance, phone.toasts)
@@ -159,6 +216,7 @@ def scenario():
     phone.send({"t": "rec", "on": False})
     yield .5
     assert not phone.state["rec"] and phone.state["hold"], phone.state
+    assert [t["active"] for t in phone.state["takes"]] == [True], phone.state["takes"]
     curves = fcurves(cam)
     n = len(curves["location", 0].keyframe_points)
     print("take", cam.animation_data.action.name, n, phone.toasts)
@@ -172,6 +230,14 @@ def scenario():
     near([lens.evaluate(1), lens.evaluate(n)], [35, 80])
     assert scene.frame_current == 1
 
+    # Focus pull
+    cam.data.dof.focus_distance = 1
+    phone.send({"t": "pull", "to": 9, "seconds": .6})
+    yield .3
+    assert 1.5 < cam.data.dof.focus_distance < 6, cam.data.dof.focus_distance
+    yield .6
+    near([cam.data.dof.focus_distance], [9], .001)
+
     # Playback must win over the phone
     phone.send({"t": "play"})
     yield .8
@@ -182,6 +248,147 @@ def scenario():
     yield .4
     assert not phone.state["playing"]
     scene.frame_set(1)
+
+
+def takes():
+    scene, cam, settings, home, mod = start()
+    phone = Phone(PORT, "424242")
+    yield 1
+    phone.send({"t": "set", "lens": 35.0})
+    phone.send({"t": "rec", "on": True})
+    phone.speed = 1.0
+    yield .5
+    phone.send({"t": "set", "lens": 80.0})
+    yield .5
+    phone.speed = 0
+    phone.send({"t": "rec", "on": False})
+    yield .5
+
+    # Take with shake: smoothing afterwards, and back
+    phone.send({"t": "hold", "on": False})
+    phone.shake = .05
+    phone.send({"t": "rec", "on": True, "id": "shaky"})
+    yield 2
+    phone.send({"t": "rec", "on": False})
+    phone.shake = 0
+    yield .5
+    shaky = cam.animation_data.action
+
+    def height():
+        c = fcurves(cam)["location", 2]
+        return np.ptp([c.evaluate(f) for f in range(12, len(c.keyframe_points) - 10)])
+    rough = height()
+    phone.send({"t": "takeSmooth", "id": "shaky", "value": .6})
+    yield .4
+    print("shake %.4f -> %.4f" % (rough, height()))
+    assert rough > .05 and height() < rough / 5
+    phone.send({"t": "takeSmooth", "id": "shaky", "value": 0})
+    yield .4
+    near([height()], [rough], 1e-5)
+    other = next(t for t in phone.state["takes"] if t["id"] != "shaky")
+    phone.send({"t": "takeUse", "id": other["id"]})
+    yield .4
+    assert cam.animation_data.action.name == other["name"]
+    assert cam.data.animation_data.action.name == other["name"] + " Lens"
+    near([cam.data.lens], [35])
+    phone.send({"t": "takeDelete", "id": "shaky"})
+    yield .4
+    assert len(phone.state["takes"]) == 1 and cam.animation_data.action.name == other["name"]
+
+    # A take with the phone's own video
+    phone.send({"t": "hold", "on": False})
+    yield .2
+    base = cam.location.copy()
+    phone.pos = [0, 0, 0]
+    phone.send({"t": "reanchor"})
+    yield .2
+    phone.send({"t": "rec", "on": True, "id": "film", "clip": True})
+    phone.speed = 1.0
+    mark = time.perf_counter()
+    yield 1.5
+    phone.speed = 0
+    phone.send({"t": "rec", "on": False})
+    yield .5
+    stamps = [p for p in phone.log if mark <= p[0] <= mark + 1.4]
+    chosen = [min(stamps, key=lambda p: abs(p[0] - (mark + n / 24)))[0] for n in range(33)]
+    path = os.path.join(OUT, "clip.mp4")
+    with phone.av.open(path, "w") as out:
+        stream = out.add_stream("libx264", rate=24)
+        stream.width, stream.height, stream.pix_fmt = 320, 180, "yuv420p"
+        for n in range(33):
+            image = np.full((180, 320, 3), n * 7, np.uint8)
+            out.mux(stream.encode(phone.av.VideoFrame.from_ndarray(image, format="rgb24")))
+        out.mux(stream.encode(None))
+    body = open(path, "rb").read()
+    phone.send({"t": "clip", "id": "film", "size": len(body), "times": chosen, "fx": [.8] * 33})
+    for i in range(0, len(body), 60000):
+        phone.raw(5, body[i:i + 60000])
+    yield .8
+    clip = cam.data.background_images[0].clip
+    print("clip", clip.filepath, clip.frame_start, clip.frame_duration, phone.toasts[-1])
+    assert clip.frame_duration == 33 and phone.toasts[-1].startswith("Видео")
+    near([cam.data.lens], [.8 * cam.data.sensor_width])
+    c = fcurves(cam)
+    origin = None
+    for n in range(4, 32):  # every video frame has the exact pose of its moment
+        f = clip.frame_start + n
+        x = next(p[1] for p in phone.log if p[0] == chosen[n])
+        got = np.array([c["location", i].evaluate(f) for i in range(3)])
+        if origin is None:
+            origin, x0 = got, x
+        near([np.linalg.norm(got - origin)], [abs(x - x0)], 1e-3)
+    phone.send({"t": "takeDelete", "id": "film"})
+    yield .4
+    assert not cam.data.background_images
+    phone.send({"t": "takeUse", "id": other["id"]})
+    yield .3
+
+    # Recording along with sound (a silent file)
+    sound = os.path.join(OUT, "silence.wav")
+    with wave.open(sound, "wb") as w:
+        w.setparams((1, 2, 48000, 0, "NONE", ""))
+        w.writeframes(b"\0\0" * 48000 * 5)
+    editor = scene.sequence_editor_create()
+    strip = editor.strips.new_sound("s", sound, 1, 1)
+    end = scene.frame_end
+    phone.send({"t": "hold", "on": False})
+    phone.send({"t": "rec", "on": True, "id": "sound"})
+    yield 1
+    assert phone.state["playing"] and phone.state["rec"]
+    yield 1
+    lags = list(mod.engine.take.lags)
+    phone.send({"t": "rec", "on": False})
+    yield .5
+    n = len(fcurves(cam)["location", 0].keyframe_points)
+    print("sound take", n, "keys, lag %.3f, spread %.3f s" % (np.median(lags), np.ptp(lags)))
+    assert 38 <= n <= 52 and not mod.engine.playing() and scene.frame_end == end
+    assert scene.sync_mode != 'AUDIO_SYNC' and scene.frame_current == 1
+    editor.strips.remove(strip)
+
+    # Baking speed, a minute long
+    a = cam.animation_data.action
+    big = np.zeros((3600, 10)); big[:, 0] = np.arange(3600) / 60; big[:, 4] = 1; big[:, 8] = 50
+    a["blendercam_take"]["samples"] = big.ravel().tolist()
+    began = time.perf_counter()
+    a.blendercam_smooth = .5
+    print("rebake of 60 s: %.0f ms" % ((time.perf_counter() - began) * 1e3))
+    phone.send({"t": "takeUse", "id": other["id"]})
+    yield .3
+
+
+def edges():
+    scene, cam, settings, home, mod = start()
+    phone = Phone(PORT, "424242")
+    yield 1
+    phone.send({"t": "set", "lens": 35.0})
+    phone.send({"t": "rec", "on": True})
+    phone.speed = 1.0
+    yield .5
+    phone.send({"t": "set", "lens": 80.0})
+    yield .5
+    phone.speed = 0
+    phone.send({"t": "rec", "on": False})
+    yield .5
 
     # Take 2: quaternion camera with a moving parent
     rig = bpy.data.objects.new("Dolly", None)
@@ -220,7 +427,7 @@ def scenario():
     assert len(bpy.data.actions) == actions + 1
 
     # Survives opening another file and a camera-less scene
-    phone = Phone(18765, "424242")
+    phone = Phone(PORT, "424242")
     yield .5
     bpy.ops.wm.read_homefile(use_factory_startup=True, use_empty=True)
     yield .5
@@ -234,17 +441,17 @@ def scenario():
     phone.close()
 
 
-steps = scenario()
+steps = globals()[PART]()
 
 
 def advance():
     try:
         return next(steps)
     except StopIteration:
-        print("LIVE TEST OK")
+        print("LIVE TEST OK", PART)
     except BaseException:
         traceback.print_exc()
-        print("LIVE TEST FAILED")
+        print("LIVE TEST FAILED", PART)
     sys.stdout.flush()
     bpy.ops.wm.quit_blender()
 

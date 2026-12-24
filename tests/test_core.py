@@ -1,11 +1,15 @@
 import importlib.util
 import json
 import math
+import os
 import pathlib
 import socket
 import sys
+import tempfile
 import time
 import unittest
+
+import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -18,7 +22,7 @@ def load(name):  # the package itself imports bpy
     return module
 
 
-rig, net = load("rig"), load("net")
+rig, net, motion = load("rig"), load("net"), load("motion")
 IDENT = (1.0, 0.0, 0.0, 0.0)
 
 
@@ -115,13 +119,52 @@ class RigTest(unittest.TestCase):
             loc, _ = r.feed(i / 60, (1, 0, 0), IDENT)
         self.near(loc, (1, 0, 0), 4)
 
+    def test_flying_follows_the_look(self):
+        r = self.make(rig.compose(math.radians(90), math.pi / 2, 0))  # looking along -X
+        r.feed(0, (0, 0, 0), IDENT)
+        r.velocity = (0, 2, 0)
+        for i in range(1, 181):
+            loc, _ = r.feed(i / 60, (0, 0, 0), IDENT)
+        self.near(loc, (-2 * (3 - .12), 0, 0), 1)  # eased in
+        r.velocity = (0, 0, 0)
+        for i in range(181, 300):
+            loc, _ = r.feed(i / 60, (0, 0, 0), IDENT)
+        still = r.feed(5.05, (0, 0, 0), IDENT)[0]
+        self.near(loc, still, 3)
+
+
+class MotionTest(unittest.TestCase):
+    def take(self, noise=0.0):
+        rng = np.random.default_rng(1)
+        rows = []
+        for i in range(301):
+            t = i / 60
+            q = np.array(about((0, 0, 1), 60 * t)) * (-1 if i % 7 == 0 else 1)  # sign flips
+            p = np.array([math.sin(t), t, 0]) + rng.normal(0, noise, 3)
+            rows.append([t, *p, *q, 50.0, 3.0])
+        return np.array(rows)
+
     def test_resample(self):
-        rows = rig.resample([(i / 60, (i / 60, 0, 0), IDENT, 50.0) for i in range(61)], 24)
-        self.assertEqual(len(rows), 25)
-        for n, (loc, _, lens) in enumerate(rows):
-            self.assertAlmostEqual(loc[0], n / 24)
-            self.assertEqual(lens, 50)
-        self.assertEqual(rig.resample([], 24), [])
+        times = motion.frame_times(self.take(), 24)
+        self.assertEqual(len(times), 121)
+        rows = motion.resample(self.take(), times)
+        np.testing.assert_allclose(rows[:, 1], times, atol=1e-9)
+        for t, row in zip(times, rows):
+            want = about((0, 0, 1), 60 * t)
+            self.assertAlmostEqual(abs(float(np.dot(row[3:7], want))), 1, 6)
+
+    def test_smooth_removes_shake_without_lag(self):
+        times = motion.frame_times(self.take(), 24)
+        clean = motion.resample(self.take(), times)
+        shaky = motion.resample(self.take(.02), times)
+        smooth = motion.smooth(shaky, 24, .35)
+        middle = slice(15, -15)
+        before = np.abs(shaky[middle, :3] - clean[middle, :3]).mean()
+        after = np.abs(smooth[middle, :3] - clean[middle, :3]).mean()
+        self.assertLess(after, before / 2)
+        np.testing.assert_allclose(np.linalg.norm(smooth[:, 3:7], axis=1), 1)
+        np.testing.assert_array_equal(motion.smooth(shaky, 24, 0), shaky)
+        self.assertEqual(motion.smooth(shaky, 24, 1).shape, shaky.shape)  # kernel longer than the take
 
 
 class NetTest(unittest.TestCase):
@@ -166,9 +209,9 @@ class NetTest(unittest.TestCase):
     def test_backpressure(self):
         s, _ = self.connect()
         self.event()
-        for i in range(2):
+        for i in range(net.MAX_IN_FLIGHT):
             self.assertTrue(self.server.wants_frame())
-            self.server.send_frame(b"jpeg%d" % i)
+            self.server.send_frame(net.JPEG, b"jpeg%d" % i)
             self.assertEqual(net.read_message(s), (net.JPEG, b"jpeg%d" % i))
         self.assertFalse(self.server.wants_frame())
         s.sendall(net.pack(net.JSON, b'{"t":"ack"}'))
@@ -181,6 +224,27 @@ class NetTest(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             net.read_message(first)
         self.assertTrue(self.server.connected)
+
+    def test_clip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.server.clip_dir = os.path.join(folder, "clips")
+            s, _ = self.connect()
+            self.event()
+            body = os.urandom(300_000)
+            s.sendall(net.pack(net.JSON, json.dumps({"t": "clip", "id": "a", "size": len(body)}).encode()))
+            for i in range(0, len(body), 65536):
+                s.sendall(net.pack(net.CLIP, body[i:i + 65536]))
+            kind, (meta, path) = self.event()
+            self.assertEqual((kind, meta["id"]), ("clip", "a"))
+            self.assertEqual(pathlib.Path(path).read_bytes(), body)
+            os.remove(path)
+            # A transfer cut short leaves nothing behind.
+            s.sendall(net.pack(net.JSON, b'{"t": "clip", "id": "b", "size": 100}') + net.pack(net.CLIP, b"x"))
+            time.sleep(.2)
+            self.assertEqual(len(os.listdir(self.server.clip_dir)), 1)
+            s.close()
+            self.assertEqual(self.event()[0], "disconnected")
+            self.assertEqual(os.listdir(self.server.clip_dir), [])
 
     def test_garbage(self):
         s = socket.create_connection(("127.0.0.1", self.server.port), timeout=5)

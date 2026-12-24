@@ -1,17 +1,24 @@
 import SwiftUI
 
 struct LiveView: View {
-    private enum Dial { case lens, focus }
+    private enum Dial { case lens, focus, smooth }
 
     @EnvironmentObject private var model: CameraModel
     @State private var dial = Dial.lens
     @State private var showsSettings = UserDefaults.standard.bool(forKey: "showSettings")
+    @State private var showsTakes = UserDefaults.standard.bool(forKey: "showTakes")
     @State private var tapPoint: CGPoint?
+    @AppStorage("grid") private var grid = false
+    @AppStorage("safe") private var safe = false
+    @AppStorage("crop") private var crop = CropGuide.none
+    @AppStorage("sticks") private var sticks = true
 
     var body: some View {
         HStack(spacing: 12) {
             VStack(spacing: 20) {
                 RailButton("Настройки", icon: "slider.horizontal.3") { showsSettings = true }
+                RailButton("Дубли", icon: "film.stack") { showsTakes = true }
+                    .disabled(model.state.rec)
                 RailButton("В начало", icon: "arrow.counterclockwise") { model.goHome() }
                     .disabled(model.state.rec)
             }
@@ -24,7 +31,7 @@ struct LiveView: View {
                 RailButton(model.state.hold ? "Вести" : "Пауза",
                            icon: model.state.hold ? "move.3d" : "pause",
                            active: model.state.hold) { model.toggleHold() }
-                RecordButton(recording: model.state.rec) { model.toggleRecording() }
+                RecordButton(recording: model.state.rec || model.countdown != nil) { model.toggleRecording() }
                 RailButton(model.state.playing ? "Стоп" : "Просмотр",
                            icon: model.state.playing ? "stop" : "play") { model.togglePlay() }
                     .disabled(model.state.rec)
@@ -34,6 +41,10 @@ struct LiveView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black)
         .sheet(isPresented: $showsSettings) { SettingsView() }
+        .sheet(isPresented: $showsTakes) { TakesView() }
+        .onChange(of: model.activeTake?.id) { id in
+            if id != nil { dial = .smooth } else if dial == .smooth { dial = .lens }
+        }
     }
 
     // MARK: Status
@@ -47,6 +58,9 @@ struct LiveView: View {
             }
             Text(model.state.camera ?? "Нет камеры").foregroundStyle(.secondary).lineLimit(1)
             Spacer()
+            if let progress = model.uploadProgress {
+                Text("Видео \(Int(progress * 100)) %").foregroundStyle(.secondary)
+            }
             if let warning {
                 Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.accent).lineLimit(1)
             }
@@ -79,12 +93,10 @@ struct LiveView: View {
 
     private var viewfinder: some View {
         ZStack {
-            if let image = model.image {
-                Image(uiImage: image)
-                    .resizable()
-                    .overlay { tapArea }
-                    .aspectRatio(image.size, contentMode: .fit)
-                    .accessibilityLabel("Вид из камеры Blender")
+            if let size = model.videoSize {
+                picture(SurfaceView(surface: model.surface), size: size)
+            } else if let image = model.image {
+                picture(Image(uiImage: image).resizable(), size: image.size)
             } else {
                 Text(model.state.video ? "Жду картинку из Blender" : "Картинка выключена или в Blender не открыт 3D-вид")
                     .font(.callout)
@@ -93,6 +105,24 @@ struct LiveView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if let countdown = model.countdown {
+                Text("\(countdown)")
+                    .font(.system(size: 120, weight: .semibold).monospacedDigit())
+                    .shadow(color: .black.opacity(0.6), radius: 8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if showsSticks {
+                StickView(title: "Полёт") { model.fly(right: $0, forward: $1) }.padding(8)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if showsSticks {
+                StickView(title: "Высота", axes: .vertical) { model.fly(up: $1) }.padding(8)
+            }
+        }
         .overlay(alignment: .bottom) {
             if let toast = model.toast {
                 Text(toast)
@@ -105,6 +135,16 @@ struct LiveView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.toast)
+    }
+
+    private var showsSticks: Bool { sticks && !model.state.hold && model.state.camera != nil }
+
+    private func picture(_ content: some View, size: CGSize) -> some View {
+        content
+            .overlay { FrameGuides(grid: grid, safe: safe, crop: crop) }
+            .overlay { tapArea }
+            .aspectRatio(size, contentMode: .fit)
+            .accessibilityLabel("Вид из камеры Blender")
     }
 
     private var tapArea: some View {
@@ -137,9 +177,10 @@ struct LiveView: View {
             Picker("Регулятор", selection: $dial) {
                 Text("Объектив").tag(Dial.lens)
                 Text("Фокус").tag(Dial.focus)
+                if model.activeTake != nil { Text("Дубль").tag(Dial.smooth) }
             }
             .pickerStyle(.segmented)
-            .frame(width: 180)
+            .frame(width: model.activeTake == nil ? 170 : 225)
             switch dial {
             case .lens:
                 LogSlider(title: "Фокусное расстояние", value: model.binding("lens", \.lens), range: 10...300)
@@ -152,13 +193,54 @@ struct LiveView: View {
                         model.set("focus", \.focus, value)
                     }), range: 0.1...1000)
                     .disabled(model.state.focusObject != nil)
+                focusMark(0, "A")
+                focusMark(1, "B")
                 Text(model.state.focusObject ?? String(format: model.state.focus < 10 ? "%.2f м" : "%.1f м", model.state.focus))
                     .dialValue()
+            case .smooth:
+                Slider(value: Binding(get: { model.activeTake?.smooth ?? 0 }, set: { model.setTakeSmooth($0) }),
+                       in: 0...1) { Text("Сглаживание дубля") }
+                    .disabled(model.state.rec)
+                Text("\(Int(((model.activeTake?.smooth ?? 0) * 100).rounded())) %").dialValue()
             }
         }
         .frame(height: 36)
         .disabled(model.state.camera == nil)
     }
+}
+
+private extension LiveView {
+    /// The first tap remembers the current distance, later taps pull focus to it.
+    @ViewBuilder func focusMark(_ index: Int, _ name: String) -> some View {
+        let mark = model.focusMarks[index]
+        Menu {
+            Button("Запомнить \(String(format: "%.2f м", model.state.focus))") {
+                model.focusMarks[index] = model.state.focus
+            }
+            if mark != nil {
+                Button("Стереть", role: .destructive) { model.focusMarks[index] = nil }
+            }
+        } label: {
+            Text(name)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(mark == nil ? .white : .black)
+                .frame(width: 32, height: 32)
+                .background { Circle().fill(mark == nil ? Color.white.opacity(0.15) : .accent) }
+                .frame(width: 36, height: 44)
+                .contentShape(Rectangle())
+        } primaryAction: {
+            if let mark { model.pullFocus(to: mark) } else { model.focusMarks[index] = model.state.focus }
+        }
+        .disabled(model.state.focusObject != nil)
+        .accessibilityLabel(mark == nil ? "Запомнить фокус \(name)" : "Перевести фокус на \(name)")
+    }
+}
+
+private struct SurfaceView: UIViewRepresentable {
+    let surface: VideoSurface
+
+    func makeUIView(context: Context) -> VideoSurface.View { surface.view }
+    func updateUIView(_ view: VideoSurface.View, context: Context) {}
 }
 
 private extension Text {

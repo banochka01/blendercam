@@ -14,7 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tests/test_core.py
+      - run: python3 -m venv venv && venv/bin/pip install av==19.1.0 numpy opencv-python-headless
+      - run: venv/bin/python tests/test_core.py
+      - run: venv/bin/python tests/test_media.py
+      - run: python3 tools/fetch_wheels.py
       - name: Pack the extension
         run: |
           mkdir dist
@@ -51,6 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: which xcodegen || brew install xcodegen
       - run: cd ios && xcodegen
+      - run: python3 -m venv venv && venv/bin/pip install av==19.1.0 numpy opencv-python-headless
       - name: Build and drive the app
         run: |
           set -o pipefail
@@ -68,11 +72,14 @@ jobs:
           app() { xcrun simctl launch --terminate-running-process "$DEVICE" app.blendercam.ios "$@"; }
           shot() { sleep "$1"; xcrun simctl io "$DEVICE" screenshot "shots/$2.png"; }
           app; shot 15 connect
-          python3 tests/fake_blender.py 75 > server.log 2>&1 &
+          venv/bin/python tests/fake_blender.py 90 > server.log 2>&1 &
           SERVER=$!
-          app -host 127.0.0.1 -port 8765 -code 123456 -autoconnect YES; shot 12 live
-          app -host 127.0.0.1 -port 8765 -code 123456 -autoconnect YES -showSettings YES; shot 12 settings
-          wait $SERVER || { cat server.log; echo "::error::$(tail -1 server.log)"; exit 1; }
+          # The first address in the "QR code" leads nowhere, the app has to move on to the second.
+          LINK='blendercam://c?h=10.255.255.1,127.0.0.1&p=8765&k=123456'
+          app -scan "$LINK" -autorecord YES -crop 2.39:1; shot 20 live
+          app -scan "$LINK" -showSettings YES; shot 12 settings
+          app -scan "$LINK" -showTakes YES; shot 12 takes
+          wait $SERVER || { cat server.log; echo "::error::$(tail -5 server.log | tr '\n' ' ')"; exit 1; }
           cat server.log; echo "::notice::$(tail -1 server.log)"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -90,6 +97,6 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.1.${{ github.run_number }}" dist/*.zip dist/*.ipa dist/*.png \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BlenderCam 0.1.${{ github.run_number }}" \
+          gh release create "v0.2.${{ github.run_number }}" dist/*.zip dist/*.ipa dist/*.png \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BlenderCam 0.2.${{ github.run_number }}" \
             --notes "BlenderCam-unsigned.ipa: приложение, подпиши своим сертификатом. blendercam-addon.zip: аддон для Blender 5."

@@ -75,6 +75,8 @@ class Rig:
         self.smooth = 0.3
         self.lock_pos = [False, False, False]
         self.lock_pan = self.lock_tilt = self.level = False
+        self.velocity = (0.0, 0.0, 0.0)  # flying: right, forward, up, in scene units a second
+        self._flying = (0.0, 0.0, 0.0)
         self.anchor((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
 
     def anchor(self, loc, quat):
@@ -87,15 +89,18 @@ class Rig:
         self._yaw = None
         self._p = self._q = self._t = None
         self._held_pan = self._held_tilt = None
+        self._pan = self._base_pan
 
     def feed(self, t, pos, quat):
         pos, quat = phone_to_blender(pos, quat)
         if self._p is None or not 0.0 <= t - self._t < 0.5:
+            dt = 0.0
             step = (0.0, 0.0, 0.0)  # first pose, or a gap: do not integrate the jump
             self._p, self._q = pos, quat
         else:
+            dt = t - self._t
             tau = 0.4 * self.smooth ** 2
-            f = 1.0 if tau < 1e-4 else 1.0 - math.exp(-(t - self._t) / tau)
+            f = 1.0 if tau < 1e-4 else 1.0 - math.exp(-dt / tau)
             p = lerp(self._p, pos, f)
             step = tuple(b - a for a, b in zip(self._p, p))
             self._p, self._q = p, slerp(self._q, quat, f)
@@ -107,8 +112,13 @@ class Rig:
 
         c, s = math.cos(self._yaw), math.sin(self._yaw)
         world = (step[0] * c - step[1] * s, step[0] * s + step[1] * c, step[2])
-        self.loc = tuple(v if lock else v + d * self.scale
-                         for v, d, lock in zip(self.loc, world, self.lock_pos))
+        # Ease the stick in and out; it steers relative to where the camera looks.
+        self._flying = lerp(self._flying, self.velocity, 1.0 - math.exp(-dt / 0.12))
+        right, forward, up = (v * dt for v in self._flying)
+        c, s = math.cos(self._pan), math.sin(self._pan)
+        fly = (right * c - forward * s, right * s + forward * c, up)
+        self.loc = tuple(v if lock else v + d * self.scale + e
+                         for v, d, e, lock in zip(self.loc, world, fly, self.lock_pos))
 
         if self._held_pan is not None and not self.lock_pan:
             self._yaw = self._held_pan - pan  # released: carry on from the held heading
@@ -117,6 +127,7 @@ class Rig:
             self._held_tilt = None
 
         if not (self.lock_pan or self.lock_tilt or self.level):
+            self._pan = pan + self._yaw
             h = self._yaw / 2
             return self.loc, qnorm(qmul((math.cos(h), 0, 0, math.sin(h)), self._q))
         pan += self._yaw
@@ -124,25 +135,9 @@ class Rig:
             if self._held_pan is None:
                 self._held_pan = pan
             pan = self._held_pan
+        self._pan = pan
         if self.lock_tilt:
             if self._held_tilt is None:
                 self._held_tilt = tilt
             tilt = self._held_tilt
         return self.loc, qnorm(compose(pan, tilt, 0.0 if self.level else roll))
-
-
-def resample(samples, fps):
-    """samples: [(seconds, loc, quat, *floats)]. Returns one interpolated row per frame."""
-    out = []
-    if not samples:
-        return out
-    i, last = 0, samples[-1][0]
-    for n in range(int(last * fps + 1e-6) + 1):
-        t = n / fps
-        while i + 2 < len(samples) and samples[i + 1][0] < t:
-            i += 1
-        a, b = samples[i], samples[min(i + 1, len(samples) - 1)]
-        span = b[0] - a[0]
-        f = min(max((t - a[0]) / span, 0.0), 1.0) if span > 0 else 0.0
-        out.append((lerp(a[1], b[1], f), slerp(a[2], b[2], f), *lerp(a[3:], b[3:], f)))
-    return out

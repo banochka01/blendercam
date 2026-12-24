@@ -1,16 +1,42 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import secrets
+from urllib.parse import quote
 
 import bpy
+import bpy.utils.previews
 from bpy.app.handlers import persistent
 from bpy.props import (BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty,
                        IntProperty, PointerProperty, StringProperty)
 
-from . import engine, net
+from . import engine, qr, takes, video
+
+_previews = None
 
 
 def new_code():
     return f"{secrets.randbelow(10 ** 6):06d}"
+
+
+def make_qr(addresses, port, code):
+    _previews.clear()
+    if not addresses:
+        return
+    try:
+        matrix = qr.encode(f"blendercam://c?h={','.join(addresses[:3])}&p={port}&k={quote(code)}")
+    except ValueError:  # an unusually long code
+        return
+    quiet, zoom = 4, 8
+    size = (len(matrix) + 2 * quiet) * zoom
+    pixels = []
+    for y in reversed(range(size)):  # previews start at the bottom row
+        row = y // zoom - quiet
+        for x in range(size):
+            col = x // zoom - quiet
+            dark = 0 <= row < len(matrix) and 0 <= col < len(matrix) and matrix[row][col]
+            pixels += (0.0, 0.0, 0.0, 1.0) if dark else (1.0, 1.0, 1.0, 1.0)
+    image = _previews.new("qr")
+    image.image_size = size, size
+    image.image_pixels_float = pixels
 
 
 class BlenderCamPreferences(bpy.types.AddonPreferences):
@@ -31,16 +57,24 @@ class BlenderCamSettings(bpy.types.PropertyGroup):
     scale: FloatProperty(
         name="Масштаб", default=1.0, min=0.01, max=1000.0, soft_min=0.1, soft_max=100.0,
         description="Сколько единиц Blender проходит камера на метр движения телефона")
-    smooth: FloatProperty(name="Сглаживание", default=0.3, min=0.0, max=1.0, subtype='FACTOR')
+    smooth: FloatProperty(
+        name="Сглаживание", default=0.3, min=0.0, max=1.0, subtype='FACTOR',
+        description="Плавность во время съёмки. В готовом дубле её можно изменить")
+    fly_speed: FloatProperty(
+        name="Скорость полёта", default=2.0, min=0.01, max=1000.0, soft_max=50.0,
+        description="Скорость при полном отклонении джойстика, единиц Blender в секунду")
+    record_sound: BoolProperty(
+        name="Звук при записи", default=True,
+        description="Проигрывать звук сцены во время записи дубля")
     lock_pos: BoolVectorProperty(name="Блокировать", size=3, subtype='XYZ')
     lock_pan: BoolProperty(name="Поворот")
     lock_tilt: BoolProperty(name="Наклон")
     level: BoolProperty(name="Держать горизонт")
     stream: BoolProperty(name="Картинка на телефон", default=True)
     stream_size: EnumProperty(name="Размер", default='960', items=[
-        ('640', "640", ""), ('960', "960", ""), ('1280', "1280", "")])
+        ('640', "640", ""), ('960', "960", ""), ('1280', "1280", ""), ('1920', "1920", "")])
     stream_fps: IntProperty(name="Кадров в секунду", default=30, min=5, max=60)
-    stream_quality: IntProperty(name="Качество JPEG", default=75, min=30, max=95)
+    stream_quality: IntProperty(name="Качество", default=75, min=30, max=95)
     hide_overlays: BoolProperty(name="Скрывать оверлеи", default=True)
     extend_range: BoolProperty(
         name="Продлевать диапазон", default=True,
@@ -65,6 +99,7 @@ class BLENDERCAM_OT_toggle(bpy.types.Operator):
         except OSError as e:
             self.report({'ERROR'}, f"Порт {prefs.port} не открылся: {e}")
             return {'CANCELLED'}
+        make_qr(engine.engine.addresses, prefs.port, prefs.code)
         return {'FINISHED'}
 
 
@@ -114,7 +149,10 @@ class BLENDERCAM_PT_main(bpy.types.Panel):
                 elif live.hold:
                     box.label(text="Пауза: камера не следует за телефоном", icon='PAUSE')
             else:
-                box.label(text="Введи в приложении на телефоне:")
+                if "qr" in _previews:
+                    box.label(text="Наведи телефон на код:")
+                    box.template_icon(_previews["qr"].icon_id, scale=11)
+                    box.label(text="Или введи вручную:")
                 for address in live.addresses or ["IP не найден"]:
                     box.label(text=f"Адрес: {address}")
                 box.label(text=f"Порт: {live.server.port}")
@@ -132,12 +170,20 @@ class BLENDERCAM_PT_main(bpy.types.Panel):
         col = layout.column()
         col.prop(settings, "scale")
         col.prop(settings, "smooth")
+        col.prop(settings, "fly_speed")
         col.row(align=True).prop(settings, "lock_pos", toggle=True)
         col = layout.column(heading="Блокировать")
         col.prop(settings, "lock_pan")
         col.prop(settings, "lock_tilt")
         col.prop(settings, "level")
-        layout.prop(settings, "extend_range")
+        col = layout.column(heading="Запись")
+        col.prop(settings, "record_sound")
+        col.prop(settings, "extend_range")
+        action = takes.active(settings.camera or context.scene.camera)
+        if action:
+            box = layout.box()
+            box.label(text=action.name, icon='ACTION')
+            box.prop(action, "blendercam_smooth", slider=True)
 
 
 class BLENDERCAM_PT_stream(bpy.types.Panel):
@@ -159,6 +205,7 @@ class BLENDERCAM_PT_stream(bpy.types.Panel):
         layout.active = settings.stream
         for name in ("stream_size", "stream_fps", "stream_quality", "hide_overlays"):
             layout.prop(settings, name)
+        layout.label(text="Кодек: H.264" if video.available else "Кодек: JPEG", icon='INFO')
 
 
 @persistent
@@ -171,8 +218,13 @@ classes = (BlenderCamPreferences, BlenderCamSettings, BLENDERCAM_OT_toggle, BLEN
 
 
 def register():
+    global _previews
+    _previews = bpy.utils.previews.new()
     for cls in classes:
         bpy.utils.register_class(cls)
+    bpy.types.Action.blendercam_smooth = FloatProperty(
+        name="Сглаживание дубля", min=0.0, max=1.0, subtype='FACTOR', update=takes.on_smooth_changed,
+        description="Пересчитывается из исходного движения, без отставания")
     bpy.types.Scene.blendercam = PointerProperty(type=BlenderCamSettings)
     bpy.app.handlers.load_post.append(_on_load)
 
@@ -181,5 +233,7 @@ def unregister():
     engine.stop()
     bpy.app.handlers.load_post.remove(_on_load)
     del bpy.types.Scene.blendercam
+    del bpy.types.Action.blendercam_smooth
+    bpy.utils.previews.remove(_previews)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

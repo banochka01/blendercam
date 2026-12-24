@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "blendercam"
-version = "0.1.0"
+version = "0.2.0"
 name = "BlenderCam"
 tagline = "Use an iPhone as the scene camera"
 maintainer = "banochka01"
@@ -9,9 +9,12 @@ tags = ["Camera", "Animation"]
 blender_version_min = "5.0.0"
 license = ["SPDX:GPL-3.0-or-later"]
 
+# Fetched by tools/fetch_wheels.py. Other systems fall back to JPEG.
+wheels = ["./wheels/av-19.1.0-cp312-abi3-win_amd64.whl"]
+
 [permissions]
 network = "Receive camera motion from the phone over Wi-Fi"
-files = "Write a temporary JPEG for the viewfinder stream"
+files = "Save video from the phone and temporary frames"
 
 [build]
 paths_exclude_pattern = ["__pycache__/", "*.pyc"]

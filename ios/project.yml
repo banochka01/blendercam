@@ -7,7 +7,7 @@ options:
 settings:
   base:
     PRODUCT_BUNDLE_IDENTIFIER: app.blendercam.ios
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
@@ -35,7 +35,12 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIStatusBarHidden: true
         UIUserInterfaceStyle: Dark
-        NSCameraUsageDescription: Камера нужна, чтобы отслеживать движение телефона. Изображение с неё никуда не передаётся.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleURLTypes:
+          - CFBundleURLName: app.blendercam.ios
+            CFBundleURLSchemes: [blendercam]
+        NSCameraUsageDescription: Камера отслеживает движение телефона и читает QR-код. Видео уходит на твой компьютер, только если включить съёмку в настройках.
         NSLocalNetworkUsageDescription: Нужно для связи с Blender на компьютере в этой же сети.
 schemes:
   BlenderCam:

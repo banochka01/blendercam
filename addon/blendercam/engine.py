@@ -2,25 +2,27 @@
 """The live session: phone messages in, camera motion, takes and viewfinder frames out."""
 import math
 import os
+import statistics
 import tempfile
 import threading
 import time
 import traceback
+import uuid
 
 import bpy
 import gpu
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
-from . import net
-from .rig import Rig, resample
+from . import net, takes, video
+from .rig import Rig
 
 TICK = 1 / 60
 FLAGS = {"lockX": 0, "lockY": 1, "lockZ": 2}
 
 
 class Encoder:
-    """Compresses frames off the main thread; keeps only the newest one."""
+    """Compresses frames off the main thread: H.264 where possible, JPEG otherwise."""
 
     def __init__(self, server):
         import OpenImageIO
@@ -29,15 +31,17 @@ class Encoder:
         self.cond = threading.Condition()
         self.job = None
         self.busy = False
+        self.h264 = None
+        self.need_key = True
         self.stopped = False
         fd, self.path = tempfile.mkstemp(suffix=".jpg", prefix="blendercam_")
         os.close(fd)
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
-    def submit(self, pixels, quality):
+    def submit(self, pixels, quality, fps):
         with self.cond:
-            self.job, self.busy = (pixels, quality), True
+            self.job, self.busy = (pixels, quality, fps), True
             self.cond.notify_all()
 
     def stop(self):
@@ -56,14 +60,25 @@ class Encoder:
                 self.cond.wait_for(lambda: self.stopped or self.job)
                 if self.stopped:
                     return
-                (pixels, quality), self.job = self.job, None
+                (pixels, quality, fps), self.job = self.job, None
             try:
-                self.server.send_frame(self._encode(pixels, quality))
+                if video.available and self.server.h264:
+                    self.server.send_frame(net.H264, self._encode_h264(pixels, quality, fps))
+                else:
+                    self.server.send_frame(net.JPEG, self._encode_jpeg(pixels, quality))
             except Exception:
                 traceback.print_exc()
             self.busy = False
 
-    def _encode(self, pixels, quality):
+    def _encode_h264(self, pixels, quality, fps):
+        size = pixels.shape[1], pixels.shape[0]
+        if not self.h264 or self.h264.size != size or self.h264.quality != quality:
+            self.h264 = video.H264Encoder(*size, fps, quality)
+        if self.need_key:
+            self.need_key, self.h264.key = False, True
+        return self.h264.encode(np.ascontiguousarray(pixels[::-1]))
+
+    def _encode_jpeg(self, pixels, quality):
         rgb = np.ascontiguousarray(pixels[::-1, :, :3])
         height, width = rgb.shape[:2]
         spec = self.oiio.ImageSpec(width, height, 3, "uint8")
@@ -94,31 +109,28 @@ def find_view():
     return best
 
 
-def rotation_path(obj):
-    return {'QUATERNION': "rotation_quaternion",
-            'AXIS_ANGLE': "rotation_axis_angle"}.get(obj.rotation_mode, "rotation_euler")
+def has_sound(scene):
+    editor = scene.sequence_editor
+    strips = getattr(editor, "strips_all", None) or getattr(editor, "sequences_all", ()) if editor else ()
+    return any(s.type == 'SOUND' and not s.mute for s in strips) \
+        or any(o.type == 'SPEAKER' for o in scene.objects)
 
 
-def swap_action(id_data, action):
-    """Assign an action, keeping the replaced one in the file."""
-    anim = id_data.animation_data or id_data.animation_data_create()
-    if anim.action:
-        anim.action.use_fake_user = True
-    anim.action = action
-
-
-class Take:
-    def __init__(self, scene, camera):
+class Recording:
+    def __init__(self, scene, camera, take_id, with_clip):
+        self.id = take_id
+        self.with_clip = with_clip
         self.scene_name = scene.name
         self.camera_name = camera.name
         self.start = scene.frame_current
         self.fps = scene.render.fps / scene.render.fps_base
         self.t0 = None
-        self.samples = []  # (seconds, loc, quat, lens, focus)
+        self.samples = []  # rows for motion.py
         self.lens = self.focus = None  # set once changed from the phone during the take
         anim = camera.animation_data
         self.old_action = anim.action if anim else None
-        self.old_slot = getattr(anim, "action_slot", None) if anim else None
+        self.restore = None  # scene settings to put back after recording with sound
+        self.lags = []
 
     @property
     def seconds(self):
@@ -131,10 +143,14 @@ class Engine:
         self.addresses = net.lan_addresses()
         self.encoder = Encoder(self.server)
         self.rig = Rig()
+        self.raw = Rig()  # the same motion without smoothing: this is what gets recorded
         self.phone = None
         self.tracking = 0
         self.hold = False
         self.take = None
+        self.pull = None  # focus pull: (start time, from, to, seconds)
+        self.clock = 0.0  # time of the last pose, by the phone's clock
+        self.velocity = (0.0, 0.0, 0.0)
         self.camera_name = None
         self.home = None
         self.offscreen = None
@@ -179,14 +195,18 @@ class Engine:
             if camera:
                 self.anchor(camera)
         self._load_settings(settings)
+        self.server.clip_dir = clip_folder()
 
-        pose = None
+        pose = smooth = None
         inbox = self.server.inbox
         for _ in range(len(inbox)):
             kind, data = inbox.popleft()
             if kind == "pose":
                 pose = self._on_pose(data, camera) or pose
             elif kind == "json":
+                if data.get("t") == "takeSmooth":
+                    smooth = data  # a slider being dragged: only the last value matters
+                    continue
                 if pose and camera:  # commands act on the current camera, so apply it first
                     self._apply(camera, pose)
                     pose = None
@@ -198,22 +218,35 @@ class Engine:
             elif kind == "connected":
                 self.phone = data
                 self.sent_state = None
+                self.velocity = (0.0, 0.0, 0.0)
+                self.encoder.need_key = True
                 if camera:
                     self.anchor(camera)
             elif kind == "disconnected":
                 self.phone = None
                 self.tracking = 0
+                self.pull = None
                 if self.take:
                     self.finish_take()
+            elif kind == "clip":
+                self._on_clip(scene, *data)
+        if smooth and camera and not self.take:
+            self._smooth_take(camera, smooth)
 
+        if self.take and self.take.restore and not self.playing():
+            self.finish_take()  # playback was stopped from Blender
+            pose = None
         if self.playing() and not self.take and not self.hold:
             self.hold = True  # let the animation be watched instead of fighting it
         if self.take:
-            frame = self.take.start + int(self.take.seconds * self.take.fps)
-            if frame != scene.frame_current:
-                scene.frame_set(frame)
-                if pose is None and self.take.samples:
-                    pose = self.take.samples[-1][1:3]
+            if self.take.restore:  # playback moves the timeline, to keep it on the sound
+                passed = scene.frame_current - self.take.start
+                if passed > 2 and self.take.samples:
+                    self.take.lags.append(self.take.seconds - (passed + 0.5) / self.take.fps)
+            else:
+                frame = self.take.start + int(self.take.seconds * self.take.fps)
+                if frame != scene.frame_current:
+                    scene.frame_set(frame)
             if self.take.lens is not None:
                 camera.data.lens = self.take.lens
             if self.take.focus is not None:
@@ -240,17 +273,20 @@ class Engine:
         return any(w.screen.is_animation_playing for w in bpy.context.window_manager.windows)
 
     def _load_settings(self, settings):
-        rig = self.rig
-        rig.scale, rig.smooth = settings.scale, settings.smooth
-        rig.lock_pos = list(settings.lock_pos)
-        rig.lock_pan, rig.lock_tilt = settings.lock_pan, settings.lock_tilt
-        rig.level = settings.level
+        self.rig.smooth, self.raw.smooth = settings.smooth, 0.0
+        for rig in (self.rig, self.raw):
+            rig.scale = settings.scale
+            rig.lock_pos = list(settings.lock_pos)
+            rig.lock_pan, rig.lock_tilt = settings.lock_pan, settings.lock_tilt
+            rig.level = settings.level
+            rig.velocity = tuple(v * settings.fly_speed for v in self.velocity)
 
     # Camera
 
     def anchor(self, camera, matrix=None):
         loc, quat, _ = (matrix or camera.matrix_world).decompose()
         self.rig.anchor(loc, quat)
+        self.raw.anchor(loc, quat)
 
     def go_home(self, camera):
         if self.home:
@@ -264,15 +300,19 @@ class Engine:
 
     def _on_pose(self, data, camera):
         t, pos, quat, self.tracking = data
+        self.clock = t
+        if camera and self.pull:
+            self._advance_pull(camera, t)
         if self.tracking == 0 or not camera:
             return None
         if self.hold:
             if self.take and self.take.samples and self.take.t0 is not None:
-                self._sample(t, *self.take.samples[-1][1:3], camera)
+                self._sample(t, self.take.samples[-1][1:4], self.take.samples[-1][4:8], camera)
             return None
         pose = self.rig.feed(t, pos, quat)
+        raw = self.raw.feed(t, pos, quat)
         if self.take:
-            self._sample(t, *pose, camera)
+            self._sample(t, *raw, camera)
         return pose
 
     def _sample(self, t, loc, quat, camera):
@@ -282,8 +322,7 @@ class Engine:
         t -= take.t0
         if take.samples and t <= take.samples[-1][0]:
             return
-        take.samples.append((t, tuple(loc), tuple(quat), camera.data.lens,
-                             camera.data.dof.focus_distance))
+        take.samples.append((t, *loc, *quat, camera.data.lens, camera.data.dof.focus_distance))
 
     def set_hold(self, hold, camera):
         if self.hold and not hold and camera:
@@ -297,11 +336,13 @@ class Engine:
         kind = m.get("t")
         if kind == "set":
             self._on_set(m, settings, camera)
+        elif kind == "key":
+            self.encoder.need_key = True
         elif not camera:
             self.toast("В сцене нет камеры")
         elif kind == "rec":
             if m.get("on") and not self.take:
-                self.start_take(scene, camera)
+                self.start_take(scene, camera, str(m.get("id") or uuid.uuid4())[:64], bool(m.get("clip")))
             elif not m.get("on") and self.take:
                 self.finish_take()
         elif kind == "hold":
@@ -319,6 +360,23 @@ class Engine:
             if not self.playing():
                 self.hold = True
             self.toggle_play()
+        elif kind == "fly":
+            self.velocity = tuple(max(-1.0, min(1.0, float(m[k]))) for k in ("x", "y", "z"))
+        elif kind == "pull":
+            self.start_pull(camera, float(m["to"]), float(m["seconds"]))
+        elif kind in ("takeUse", "takeDelete") and not self.take:
+            action = takes.by_id(str(m["id"]))
+            if not action:
+                return
+            if self.playing():
+                self.toggle_play()
+            self.hold = True
+            if kind == "takeDelete":
+                takes.delete(camera, action)
+            else:
+                takes.use(scene, camera, action)
+                scene.frame_set(takes.info(action)["start"])
+            push_undo("BlenderCam take")
         elif kind == "tapFocus":
             self.tap_focus(scene, camera, float(m["x"]), float(m["y"]))
 
@@ -329,9 +387,9 @@ class Engine:
         for key, attr in (("lockPan", "lock_pan"), ("lockTilt", "lock_tilt"), ("level", "level")):
             if key in m:
                 setattr(settings, attr, bool(m[key]))
-        for key in ("scale", "smooth"):
+        for key, attr in (("scale", "scale"), ("smooth", "smooth"), ("flySpeed", "fly_speed")):
             if key in m and math.isfinite(float(m[key])):
-                setattr(settings, key, float(m[key]))
+                setattr(settings, attr, float(m[key]))
         if not camera:
             return
         if "lens" in m and math.isfinite(float(m["lens"])):
@@ -343,7 +401,24 @@ class Engine:
         if "focus" in m and math.isfinite(float(m["focus"])):
             self.set_focus(camera, float(m["focus"]))
 
+    def start_pull(self, camera, target, seconds):
+        dof = camera.data.dof
+        if dof.focus_object:
+            self.toast("Фокус привязан к объекту в Blender")
+        elif math.isfinite(target) and target > 0:
+            dof.use_dof = True
+            self.pull = (self.clock, max(dof.focus_distance, 0.01), target, min(max(seconds, 0.0), 60.0))
+
+    def _advance_pull(self, camera, t):
+        began, a, b, seconds = self.pull
+        f = 1.0 if seconds <= 0 else min(max((t - began) / seconds, 0.0), 1.0)
+        pull = self.pull if f < 1.0 else None
+        f = f * f * (3 - 2 * f)
+        self.set_focus(camera, math.exp(math.log(a) + (math.log(b) - math.log(a)) * f))
+        self.pull = pull
+
     def set_focus(self, camera, distance):
+        self.pull = None
         camera.data.dof.focus_distance = distance
         if self.take:
             self.take.focus = camera.data.dof.focus_distance
@@ -377,73 +452,83 @@ class Engine:
 
     # Takes
 
-    def start_take(self, scene, camera):
+    def start_take(self, scene, camera, take_id, with_clip):
         if self.playing():
             self.toggle_play()
         if self.tracking == 0:
             self.toast("Телефон ещё не видит окружение")
             return
         self.set_hold(False, camera)
-        self.take = Take(scene, camera)
+        self.take = take = Recording(scene, camera, take_id, with_clip)
         if camera.animation_data and camera.animation_data.action:
-            swap_action(camera, None)  # the old motion must not pull the camera meanwhile
+            takes.swap_action(camera, None)  # the old motion must not pull the camera meanwhile
+        if scene.blendercam.record_sound and has_sound(scene):
+            take.restore = (scene.frame_end, scene.sync_mode, scene.use_preview_range)
+            scene.frame_end = 1048574  # or playback would jump back to the start
+            scene.sync_mode = 'AUDIO_SYNC'
+            scene.use_preview_range = False
+            self.toggle_play()
 
     def finish_take(self):
         take, self.take = self.take, None
         scene = bpy.data.scenes.get(take.scene_name)
         camera = bpy.data.objects.get(take.camera_name)
+        if scene and take.restore:
+            if self.playing():
+                self.toggle_play()
+            scene.frame_end, scene.sync_mode, scene.use_preview_range = take.restore
         if not scene or not camera:
             return
-        rows = resample(take.samples, take.fps)
-        if len(rows) < 2:
+        samples = np.array(take.samples, dtype=float)
+        if take.lags:  # frame N is the pose held while frame N was on screen and in the speakers
+            lag = statistics.median(take.lags)
+            samples[:, 0] -= lag
+            take.t0 += lag
+        if len(samples) < 2 or samples[-1, 0] * take.fps < 1:
             if take.old_action:
-                swap_action(camera, take.old_action)
-                if take.old_slot:
-                    camera.animation_data.action_slot = take.old_slot
+                takes.swap_action(camera, take.old_action)
+            scene.frame_set(take.start)
             self.toast("Дубль слишком короткий, не сохранён")
             return
-        action = bpy.data.actions.new("BlenderCam 001")
-        action.use_fake_user = True
-        swap_action(camera, action)
-        data_action = None
-        if take.lens is not None or take.focus is not None:
-            data_action = bpy.data.actions.new(action.name + " Lens")
-            data_action.use_fake_user = True
-            swap_action(camera.data, data_action)
-
-        path = rotation_path(camera)
-        scale = camera.matrix_world.to_scale()
-        previous = None
-        for i, (loc, quat, lens, focus) in enumerate(rows):
-            frame = take.start + i
-            if camera.parent:  # keys are local, so the parent has to be where it was
-                scene.frame_set(frame)
-            camera.matrix_world = Matrix.LocRotScale(Vector(loc), Quaternion(quat), scale)
-            if path == "rotation_quaternion":
-                q = camera.rotation_quaternion.copy()
-                if previous and q.dot(previous) < 0:
-                    q.negate()
-                    camera.rotation_quaternion = q
-                previous = q
-            camera.keyframe_insert("location", frame=frame)
-            camera.keyframe_insert(path, frame=frame)
-            if take.lens is not None:
-                camera.data.lens = lens
-                camera.data.keyframe_insert("lens", frame=frame)
-            if take.focus is not None:
-                camera.data.dof.focus_distance = focus
-                camera.data.keyframe_insert("dof.focus_distance", frame=frame)
-
-        end = take.start + len(rows) - 1
-        if scene.blendercam.extend_range and end > scene.frame_end:
-            scene.frame_end = end
+        smooth = 0.0 if take.with_clip else scene.blendercam.smooth
+        action = takes.create(scene, camera, take, samples, smooth)
         scene.frame_set(take.start)
         self.hold = True  # show the take; the phone resumes when asked
-        self.toast(f"Сохранено: {action.name}, {len(rows)} кадров")
+        self.toast(f"Сохранено: {action.name}")
+        push_undo("BlenderCam take")
+
+    def _smooth_take(self, camera, m):
+        action = takes.by_id(str(m.get("id")))
+        value = m.get("value")
+        if action and isinstance(value, (int, float)) and math.isfinite(value):
+            self.hold = True
+            action.blendercam_smooth = value
+
+    def _on_clip(self, scene, meta, path):
         try:
-            bpy.ops.ed.undo_push(message="BlenderCam take")
-        except RuntimeError:
-            pass
+            meta = takes.read_clip_meta(meta)
+        except (KeyError, TypeError, ValueError):
+            os.remove(path)
+            return
+        action = takes.by_id(meta["id"])
+        camera = bpy.data.objects.get(takes.info(action)["camera"]) if action else None
+        name = bpy.path.clean_name(action.name if action else "BlenderCam")
+        target, n = f"{os.path.splitext(path)[0]}.mp4", 1
+        while n < 10000:
+            wanted = os.path.join(os.path.dirname(path), f"{name}_{n:02d}.mp4")
+            if not os.path.exists(wanted):
+                target = wanted
+                break
+            n += 1
+        os.rename(path, target)
+        self.server.send_json({"t": "clipDone", "id": meta["id"]})
+        if not camera or camera.type != 'CAMERA':
+            self.toast("Видео сохранено, но дубля для него уже нет")
+            return
+        takes.attach_clip(scene, camera, action, meta, target)
+        scene.frame_set(scene.frame_current)
+        self.toast("Видео с телефона добавлено к дублю")
+        push_undo("BlenderCam video")
 
     # Viewfinder
 
@@ -479,7 +564,8 @@ class Engine:
             if hide:
                 overlay.show_overlays = True
         pixels = np.asarray(self.offscreen.texture_color.read(), dtype=np.uint8)
-        self.encoder.submit(pixels.reshape(size[1], size[0], 4), settings.stream_quality)
+        self.encoder.submit(pixels.reshape(size[1], size[0], 4), settings.stream_quality,
+                            settings.stream_fps)
 
     def _state(self, scene, settings, camera):
         state = {
@@ -492,12 +578,32 @@ class Engine:
             "lockX": settings.lock_pos[0], "lockY": settings.lock_pos[1],
             "lockZ": settings.lock_pos[2], "lockPan": settings.lock_pan,
             "lockTilt": settings.lock_tilt, "level": settings.level,
+            "flySpeed": settings.fly_speed, "takes": [],
         }
         if camera:
             dof = camera.data.dof
+            used = takes.active(camera)
+            state["takes"] = [
+                {"id": takes.info(a)["id"], "name": a.name, "seconds": round(takes.info(a)["seconds"], 1),
+                 "clip": "clip" in takes.info(a), "active": a == used,
+                 "smooth": a.blendercam_smooth} for a in takes.of_camera(camera)]
             state.update(lens=camera.data.lens, dof=dof.use_dof, focus=dof.focus_distance,
                          focusObject=dof.focus_object.name if dof.focus_object else None)
         return state
+
+
+def push_undo(message):
+    try:
+        bpy.ops.ed.undo_push(message=message)
+    except RuntimeError:
+        pass
+
+
+def clip_folder():
+    """Next to the .blend file, or in the add-on's own folder while it is unsaved."""
+    if bpy.data.filepath:
+        return os.path.join(os.path.dirname(bpy.data.filepath), "blendercam")
+    return os.path.join(bpy.utils.extension_path_user(__package__, create=True), "video")
 
 
 def _unproject(inverse, ndc, z):
@@ -542,5 +648,6 @@ def on_load():
     """Another file was opened: nothing remembered about the old one is valid."""
     if engine:
         engine.take = None  # its scene is gone
+        engine.pull = None
         engine.camera_name = engine.home = None
         engine.hold = False

@@ -7,7 +7,9 @@ final class Link {
     enum Event {
         case welcome
         case json([String: Any])
-        case frame(Data)
+        case picture(Data)
+        case h264(Data)
+        case uploaded(id: String, fraction: Double)
         case failed(Failure)
     }
 
@@ -15,7 +17,7 @@ final class Link {
         case wrongCode, wrongVersion, unreachable, lost
     }
 
-    private enum Kind { static let json: UInt8 = 1, pose: UInt8 = 2, jpeg: UInt8 = 3 }
+    private enum Kind { static let json: UInt8 = 1, pose: UInt8 = 2, jpeg: UInt8 = 3, h264: UInt8 = 4, clip: UInt8 = 5 }
     private static let maxMessage = 16 * 1024 * 1024
 
     private let queue = DispatchQueue(label: "link", qos: .userInteractive)
@@ -25,20 +27,22 @@ final class Link {
     private var welcomed = false
     private var finished = false
     private var posesInFlight = 0
+    private var uploadsPaused = false
 
     /// `onEvent` is called on a background queue. `.failed` comes at most once and is the last event.
-    init(host: String, port: UInt16, code: String, name: String, onEvent: @escaping (Event) -> Void) {
+    init(host: String, port: UInt16, code: String, name: String, timeout: Double,
+         onEvent: @escaping (Event) -> Void) {
         self.onEvent = onEvent
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
-        tcp.connectionTimeout = 5
+        tcp.connectionTimeout = max(1, Int(timeout))
         connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 8765,
                                   using: NWParameters(tls: nil, tcp: tcp))
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
-                self.write(["t": "hello", "v": 1, "code": code, "name": name])
+                self.write(["t": "hello", "v": 2, "code": code, "name": name, "video": ["h264"]])
                 self.readHeader()
             case .failed:
                 self.finish(self.welcomed ? .lost : .unreachable)
@@ -49,7 +53,7 @@ final class Link {
         connection.start(queue: queue)
         // `.waiting` (no route, refused, no local network permission yet) may recover by itself,
         // so only give up after a while.
-        queue.asyncAfter(deadline: .now() + 8) { [weak self] in
+        queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
             guard let self, !self.welcomed else { return }
             self.finish(.unreachable)
         }
@@ -82,6 +86,44 @@ final class Link {
                 self.posesInFlight -= 1
             })
         }
+    }
+
+    /// Uploads wait while a take is being recorded, so the pose stream has the network to itself.
+    func pauseUploads(_ paused: Bool) {
+        queue.async { self.uploadsPaused = paused }
+    }
+
+    func upload(id: String, file: URL, meta: [String: Any]) {
+        queue.async {
+            guard let handle = try? FileHandle(forReadingFrom: file),
+                  let size = try? handle.seekToEnd(), size > 0 else { return }
+            try? handle.seek(toOffset: 0)
+            var message = meta
+            message["t"] = "clip"
+            message["size"] = size
+            self.write(message)
+            self.sendChunk(id: id, handle: handle, sent: 0, size: size)
+        }
+    }
+
+    private func sendChunk(id: String, handle: FileHandle, sent: UInt64, size: UInt64) {
+        guard !finished, sent < size else { return }
+        guard !uploadsPaused else {
+            queue.asyncAfter(deadline: .now() + 0.3) { self.sendChunk(id: id, handle: handle, sent: sent, size: size) }
+            return
+        }
+        let count = Int(min(128 * 1024, size - sent))
+        guard let data = try? handle.read(upToCount: count), data.count == count else {
+            finish(.lost)
+            return
+        }
+        // The next piece goes out only after this one, leaving room for poses in between.
+        connection.send(content: Self.pack(Kind.clip, data), completion: .contentProcessed { [weak self] error in
+            guard let self, error == nil else { return }
+            let total = sent + UInt64(count)
+            self.onEvent(.uploaded(id: id, fraction: Double(total) / Double(size)))
+            self.sendChunk(id: id, handle: handle, sent: total, size: size)
+        })
     }
 
     private static func pack(_ kind: UInt8, _ payload: Data) -> Data {
@@ -133,7 +175,11 @@ final class Link {
 
     private func handle(_ kind: UInt8, _ payload: Data) {
         if kind == Kind.jpeg {
-            onEvent(.frame(payload))
+            onEvent(.picture(payload))
+            return
+        }
+        if kind == Kind.h264 {
+            onEvent(.h264(payload))
             return
         }
         guard kind == Kind.json,

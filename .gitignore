@@ -6,3 +6,4 @@ build/
 *.ipa
 .DS_Store
 ios/Info.plist
+addon/blendercam/wheels/

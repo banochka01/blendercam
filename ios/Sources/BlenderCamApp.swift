@@ -19,6 +19,7 @@ struct BlenderCamApp: App {
             .preferredColorScheme(.dark)
             .statusBarHidden()
             .persistentSystemOverlays(.hidden)
+            .onOpenURL { model.fill(from: $0) }
             .onChange(of: scenePhase) { model.scenePhaseChanged($0) }
         }
     }

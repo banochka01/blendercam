@@ -3,22 +3,30 @@ import SwiftUI
 struct ConnectView: View {
     @EnvironmentObject private var model: CameraModel
     @FocusState private var focused: Bool
+    @State private var scans = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    field("Адрес", text: model.$host, prompt: "192.168.1.10", keyboard: .numbersAndPunctuation)
-                    field("Порт", text: model.$port, prompt: "8765", keyboard: .numberPad)
-                    field("Код", text: model.$code, prompt: "000000", keyboard: .numberPad)
+                    Button {
+                        focused = false
+                        scans = true
+                    } label: {
+                        Label("Сканировать QR-код", systemImage: "qrcode.viewfinder")
+                    }
+                    .disabled(model.isConnecting)
                 } footer: {
                     if let error = model.error {
                         Text(error).foregroundStyle(.red)
                     } else {
-                        Text("В Blender нажми N, открой вкладку BlenderCam и нажми «Включить». Адрес и код появятся там. Телефон и компьютер должны быть в одной сети.")
+                        Text("В Blender нажми N, открой вкладку BlenderCam и нажми «Включить». Телефон и компьютер должны быть в одной сети.")
                     }
                 }
-                Section {
+                Section("Или вручную") {
+                    field("Адрес", text: model.$host, prompt: "192.168.1.10", keyboard: .numbersAndPunctuation)
+                    field("Порт", text: model.$port, prompt: "8765", keyboard: .numberPad)
+                    field("Код", text: model.$code, prompt: "000000", keyboard: .numberPad)
                     Button {
                         focused = false
                         model.connect()
@@ -30,6 +38,12 @@ struct ConnectView: View {
                         }
                     }
                     .disabled(!model.canConnect || model.isConnecting)
+                }
+            }
+            .fullScreenCover(isPresented: $scans) {
+                ScannerView { url in
+                    scans = false
+                    model.scanned(url)
                 }
             }
             .navigationTitle("BlenderCam")
