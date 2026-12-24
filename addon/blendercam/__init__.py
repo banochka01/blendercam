@@ -63,6 +63,10 @@ class BlenderCamSettings(bpy.types.PropertyGroup):
     fly_speed: FloatProperty(
         name="Скорость полёта", default=2.0, min=0.01, max=1000.0, soft_max=50.0,
         description="Скорость при полном отклонении джойстика, единиц Blender в секунду")
+    torch: BoolProperty(
+        name="Фонарик", description="Свет рядом с объективом, как у телефона. Идёт за рукой, а не за сглаженной камерой")
+    torch_power: FloatProperty(
+        name="Яркость фонарика", default=60.0, min=0.0, max=10000.0, soft_min=1.0, soft_max=500.0, unit='POWER')
     record_sound: BoolProperty(
         name="Звук при записи", default=True,
         description="Проигрывать звук сцены во время записи дубля")
@@ -178,6 +182,11 @@ class BLENDERCAM_PT_main(bpy.types.Panel):
         col.prop(settings, "lock_pan")
         col.prop(settings, "lock_tilt")
         col.prop(settings, "level")
+        col = layout.column(heading="Свет")
+        col.prop(settings, "torch")
+        sub = col.column()
+        sub.active = settings.torch
+        sub.prop(settings, "torch_power", text="Яркость")
         col = layout.column(heading="Запись")
         col.prop(settings, "record_sound")
         col.prop(settings, "extend_range")

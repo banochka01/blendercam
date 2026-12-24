@@ -64,6 +64,18 @@ struct SettingsView: View {
                     Toggle("Не поворачивать", isOn: model.binding("lockPan", \.lockPan))
                     Toggle("Не наклонять", isOn: model.binding("lockTilt", \.lockTilt))
                 }
+                Section {
+                    Toggle("Фонарик", isOn: model.binding("torch", \.torch))
+                    LabeledContent("Яркость") {
+                        LogSlider(title: "Яркость фонарика", value: model.binding("torchPower", \.torchPower), range: 1...500)
+                        Text("\(Int(model.state.torchPower.rounded())) Вт")
+                            .monospacedDigit().frame(width: 72, alignment: .trailing)
+                    }
+                } header: {
+                    Text("Свет")
+                } footer: {
+                    Text("Светит в сцене Blender рядом с объективом. Включение и яркость записываются в дубль.")
+                }
                 Section("Фокус") {
                     Toggle("Глубина резкости", isOn: model.binding("dof", \.dof))
                         .disabled(model.state.camera == nil)

@@ -18,10 +18,13 @@ struct LiveView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            VStack(spacing: 20) {
+            VStack(spacing: 10) {
                 RailButton("Настройки", icon: "slider.horizontal.3") { showsSettings = true }
                 RailButton("Дубли", icon: "film.stack") { showsTakes = true }
                     .disabled(model.state.rec)
+                RailButton("Фонарик", icon: model.state.torch ? "flashlight.on.fill" : "flashlight.off.fill",
+                           active: model.state.torch) { model.set("torch", \.torch, !model.state.torch) }
+                    .disabled(model.state.camera == nil)
                 RailButton("В начало", icon: "arrow.counterclockwise") { model.goHome() }
                     .disabled(model.state.rec)
             }

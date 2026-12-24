@@ -9,7 +9,7 @@ import numpy as np
 from bpy_extras import anim_utils
 from mathutils import Matrix, Quaternion, Vector
 
-from . import motion
+from . import motion, torch
 
 KEY = "blendercam_take"
 ROTATIONS = {'QUATERNION': ("rotation_quaternion", 4), 'AXIS_ANGLE': ("rotation_axis_angle", 4)}
@@ -77,6 +77,8 @@ def create(scene, camera, recorded, samples, smooth):
         "t0": recorded.t0, "seconds": float(samples[-1, 0]), "samples": samples.ravel().tolist(),
         "lens": recorded.lens is not None, "focus": recorded.focus is not None,
     }
+    if recorded.torch:
+        action[KEY]["torch"] = [float(v) for v in recorded.torch]
     set_smooth_quietly(action, smooth)
     bake(scene, camera, action)  # before use(): this creates the slot that use() assigns
     use(scene, camera, action)
@@ -120,7 +122,8 @@ def bake(scene, camera, action):
         inside = (index >= 0) & (index < len(clip_times))
         times[inside] = clip_times[index[inside]]
         fx = clip_fx[np.clip(index, 0, len(clip_fx) - 1)]
-    rows = motion.smooth(motion.resample(samples, times), fps, action.blendercam_smooth)
+    raw = motion.resample(samples, times)
+    rows = motion.smooth(raw, fps, action.blendercam_smooth)
 
     path, size = ROTATIONS.get(camera.rotation_mode, ("rotation_euler", 3))
     locations, rotations, previous = [], [], None
@@ -170,6 +173,46 @@ def bake(scene, camera, action):
         if active(camera) == action:
             swap_action(camera.data, lens_action)
 
+    if take.get("torch"):
+        _bake_torch(scene, camera, action, times, raw, rows)
+
+
+def _bake_torch(scene, camera, action, times, raw, rows):
+    take, lamp = info(action), torch.ensure(scene, camera)
+    sway = np.array([torch.sway(row[3:7], hand[3:7]) for row, hand in zip(rows, raw)])
+    power = [torch.power_at(take["torch"], t) for t in times]
+    for key, name, id_data, channels in (
+            ("torch_action", " Torch", lamp, {("rotation_quaternion", i): sway[:, i] for i in range(4)}),
+            ("torch_light_action", " Torch Light", lamp.data, {("energy", 0): power})):
+        keys = take.get(key)
+        if not keys:
+            keys = bpy.data.actions.new(action.name + name)
+            keys.use_fake_user = True
+            keys["blendercam_torch"] = True
+            keys["start"] = take["start"]
+            take[key] = keys
+        _write_curves(keys, id_data, channels)
+    if active(camera) == action:
+        _use_torch(camera, take)
+
+
+def _use_torch(camera, take):
+    lamp = torch.of(camera)
+    if lamp and take.get("torch_action"):
+        swap_action(lamp, take["torch_action"])
+        swap_action(lamp.data, take["torch_light_action"])
+    else:
+        release_torch(camera)
+
+
+def release_torch(camera):
+    """Take recorded keys off the flashlight, leaving any made by hand."""
+    lamp = torch.of(camera)
+    for id_data in (lamp, lamp.data) if lamp else ():
+        anim = id_data.animation_data
+        if anim and anim.action and anim.action.get("blendercam_torch"):
+            swap_action(id_data, None)
+
 
 def use(scene, camera, action):
     """Put a take on the camera."""
@@ -183,6 +226,7 @@ def use(scene, camera, action):
     elif current and current.get("blendercam_lens"):
         swap_action(data, None)
         data.lens, data.dof.focus_distance = take["samples"][8], take["samples"][9]
+    _use_torch(camera, take)
     for background in data.background_images:
         if background.clip and background.clip.get("blendercam"):
             background.show_background_image = background.clip == take.get("clip")
@@ -196,12 +240,14 @@ def delete(camera, action):
     lens_action, clip = take.get("lens_action"), take.get("clip")
     if active(camera) == action:
         camera.animation_data.action = None
+        release_torch(camera)
     if clip:
         for background in list(camera.data.background_images):
             if background.clip == clip:
                 camera.data.background_images.remove(background)
-    if lens_action:
-        bpy.data.actions.remove(lens_action)
+    for extra in (lens_action, take.get("torch_action"), take.get("torch_light_action")):
+        if extra:
+            bpy.data.actions.remove(extra)
     bpy.data.actions.remove(action)
 
 

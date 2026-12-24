@@ -1,7 +1,7 @@
 """End-to-end check inside a real Blender window, with a scripted phone.
 
 blender --factory-startup --python tests/blender_live.py -- OUTPUT_DIR PART
-PART is basics, takes or edges; they are independent and can run at the same time.
+PART is basics, takes, edges or torch; they are independent and can run at the same time.
 Expects the extension to be installed in the active profile.
 """
 import json
@@ -20,7 +20,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 
 OUT, PART = sys.argv[sys.argv.index("--") + 1:]
-PORT = 18765 + ["basics", "takes", "edges"].index(PART)
+PORT = 18765 + ["basics", "takes", "edges", "torch"].index(PART)
 PKG = "bl_ext.user_default.blendercam"
 
 
@@ -457,6 +457,93 @@ def edges():
     path = mod.engine.encoder.path
     bpy.ops.preferences.addon_disable(module=PKG)
     assert mod.engine is None and not os.path.exists(path)
+    phone.close()
+
+
+def torch():
+    """The flashlight: on the camera, follows the hand, is part of a take."""
+    scene, cam, settings, home, mod = start()
+    phone = Phone(PORT, "424242")
+    yield 1
+    lamp = lambda: next((o for o in cam.children if o.type == 'LIGHT'), None)
+    assert lamp() is None and phone.state["torch"] is False
+    phone.send({"t": "set", "torch": True, "torchPower": 100})
+    yield .4
+    light = lamp()
+    near([light.data.energy, phone.state["torchPower"]], [100, 100])
+    assert phone.state["torch"] is True
+    beam = lambda: light.matrix_world.to_quaternion() @ Vector((0, 0, -1))
+    look = lambda: cam.matrix_world.to_quaternion() @ Vector((0, 0, -1))
+    bpy.context.view_layer.update()
+    near(beam(), look(), .001)
+    assert (light.matrix_world.translation - cam.matrix_world.translation).length < .05
+
+    # The camera is smoothed, the beam stays with the hand
+    settings.smooth = 1
+    ahead = 0
+    for i in range(20):
+        phone.yaw += .02
+        yield .02
+        bpy.context.view_layer.update()
+        ahead = max(ahead, math.degrees(beam().angle(look())))
+    print("beam leads by %.1f degrees" % ahead)
+    assert 1 < ahead < 9
+    yield 3
+    bpy.context.view_layer.update()
+    assert math.degrees(beam().angle(look())) < .3
+    settings.smooth = .5
+
+    # Switched on in the middle of a take
+    phone.send({"t": "set", "torch": False})
+    yield .3
+    assert light.data.energy == 0
+    phone.send({"t": "rec", "on": True, "id": "lit"})
+    yield 1
+    phone.send({"t": "set", "torch": True, "torchPower": 50})
+    yield .5
+    phone.yaw += .3
+    yield .5
+    phone.send({"t": "rec", "on": False})
+    yield .5
+    energy = fcurves(light.data)["energy", 0]
+    n = len(energy.keyframe_points)
+    print("torch keys", n)
+    near([energy.evaluate(f) for f in (1, 15, 36, n)], [0, 0, 50, 50])
+    scene.frame_set(3)
+    yield .3
+    assert light.data.energy == 0 and phone.state["hold"]
+    scene.frame_set(n)
+    yield .3
+    near([light.data.energy], [50])
+    turn = lambda: max(abs(fcurves(light)["rotation_quaternion", 2].evaluate(f)) for f in range(1, n + 1))
+    swayed = turn()
+    cam.animation_data.action.blendercam_smooth = 0
+    print("sway %.4f, without smoothing %.4f" % (swayed, turn()))
+    assert swayed > .01 and turn() < 1e-4
+
+    # Live again: the switch works although the take is still on the camera
+    phone.send({"t": "hold", "on": False})
+    phone.send({"t": "set", "torch": False})
+    yield .4
+    assert light.data.energy == 0
+    phone.send({"t": "set", "torch": True})
+    yield .4
+    near([light.data.energy], [50])
+
+    # A dark take has no flashlight keys; deleting takes leaves nothing behind
+    phone.send({"t": "set", "torch": False})
+    phone.send({"t": "rec", "on": True, "id": "dark"})
+    yield .8
+    phone.send({"t": "rec", "on": False})
+    yield .5
+    assert not (light.data.animation_data and light.data.animation_data.action) and light.data.energy == 0
+    phone.send({"t": "takeUse", "id": "lit"})
+    yield .4
+    assert light.data.animation_data.action
+    for take in ("lit", "dark"):
+        phone.send({"t": "takeDelete", "id": take})
+        yield .3
+    assert not bpy.data.actions, list(bpy.data.actions)
     phone.close()
 
 

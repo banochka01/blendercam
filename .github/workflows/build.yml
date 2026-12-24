@@ -99,6 +99,6 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.3.${{ github.run_number }}" dist/*.zip dist/*.ipa dist/*.png \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BlenderCam 0.3.${{ github.run_number }}" \
+          gh release create "v0.4.${{ github.run_number }}" dist/*.zip dist/*.ipa dist/*.png \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "BlenderCam 0.4.${{ github.run_number }}" \
             --notes "BlenderCam-unsigned.ipa: приложение, подпиши своим сертификатом. blendercam-addon.zip: аддон для Blender 5."

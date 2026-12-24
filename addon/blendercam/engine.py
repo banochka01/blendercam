@@ -14,7 +14,7 @@ import gpu
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
-from . import net, takes, video
+from . import net, takes, torch, video
 from .rig import Rig
 
 TICK = 1 / 60
@@ -131,6 +131,7 @@ class Recording:
         self.old_action = anim.action if anim else None
         self.restore = None  # scene settings to put back after recording with sound
         self.lags = []
+        self.torch = []  # time, power, time, power: one pair for every change
 
     @property
     def seconds(self):
@@ -151,6 +152,7 @@ class Engine:
         self.pull = None  # focus pull: (start time, from, to, seconds)
         self.clock = 0.0  # time of the last pose, by the phone's clock
         self.velocity = (0.0, 0.0, 0.0)
+        self.sway = Quaternion()  # the hand relative to the smoothed camera
         self.camera_name = None
         self.home = None
         self.offscreen = None
@@ -253,6 +255,8 @@ class Engine:
                 camera.data.dof.focus_distance = self.take.focus
         if pose and camera and not self.hold:
             self._apply(camera, pose)
+        if camera:
+            self._shine(scene, settings, camera)
 
         now = time.monotonic()
         if camera and settings.stream and now >= self.next_frame \
@@ -311,6 +315,7 @@ class Engine:
             return None
         pose = self.rig.feed(t, pos, quat)
         raw = self.raw.feed(t, pos, quat)
+        self.sway = torch.sway(pose[1], raw[1])
         if self.take:
             self._sample(t, *raw, camera)
         return pose
@@ -323,6 +328,20 @@ class Engine:
         if take.samples and t <= take.samples[-1][0]:
             return
         take.samples.append((t, *loc, *quat, camera.data.lens, camera.data.dof.focus_distance))
+        settings = bpy.data.scenes[take.scene_name].blendercam
+        power = settings.torch_power if settings.torch else 0.0
+        if power != (take.torch[-1] if take.torch else 0.0):
+            take.torch += (t, power)
+
+    def _shine(self, scene, settings, camera):
+        lamp = torch.ensure(scene, camera) if settings.torch else torch.of(camera)
+        if not lamp or (self.hold and torch.keyed(lamp)):
+            return  # a take is on show, with its own flashlight
+        power = settings.torch_power if settings.torch else 0.0
+        if lamp.data.energy != power:
+            lamp.data.energy = power
+        if power and lamp.rotation_quaternion != self.sway:
+            lamp.rotation_quaternion = self.sway
 
     def set_hold(self, hold, camera):
         if self.hold and not hold and camera:
@@ -384,10 +403,12 @@ class Engine:
         for key, i in FLAGS.items():
             if key in m:
                 settings.lock_pos[i] = bool(m[key])
-        for key, attr in (("lockPan", "lock_pan"), ("lockTilt", "lock_tilt"), ("level", "level")):
+        for key, attr in (("lockPan", "lock_pan"), ("lockTilt", "lock_tilt"), ("level", "level"),
+                          ("torch", "torch")):
             if key in m:
                 setattr(settings, attr, bool(m[key]))
-        for key, attr in (("scale", "scale"), ("smooth", "smooth"), ("flySpeed", "fly_speed")):
+        for key, attr in (("scale", "scale"), ("smooth", "smooth"), ("flySpeed", "fly_speed"),
+                          ("torchPower", "torch_power")):
             if key in m and math.isfinite(float(m[key])):
                 setattr(settings, attr, float(m[key]))
         if not camera:
@@ -462,6 +483,7 @@ class Engine:
         self.take = take = Recording(scene, camera, take_id, with_clip)
         if camera.animation_data and camera.animation_data.action:
             takes.swap_action(camera, None)  # the old motion must not pull the camera meanwhile
+        takes.release_torch(camera)
         if scene.blendercam.record_sound and has_sound(scene):
             take.restore = (scene.frame_end, scene.sync_mode, scene.use_preview_range)
             scene.frame_end = 1048574  # or playback would jump back to the start
@@ -483,6 +505,7 @@ class Engine:
         if take.lags:  # frame N is the pose held while frame N was on screen and in the speakers
             lag = statistics.median(take.lags)
             samples[:, 0] -= lag
+            take.torch[::2] = [t - lag for t in take.torch[::2]]
             take.t0 += lag
         if len(samples) < 2 or samples[-1, 0] * take.fps < 1:
             if take.old_action:
@@ -578,7 +601,8 @@ class Engine:
             "lockX": settings.lock_pos[0], "lockY": settings.lock_pos[1],
             "lockZ": settings.lock_pos[2], "lockPan": settings.lock_pan,
             "lockTilt": settings.lock_tilt, "level": settings.level,
-            "flySpeed": settings.fly_speed, "takes": [],
+            "flySpeed": settings.fly_speed, "torch": settings.torch,
+            "torchPower": settings.torch_power, "takes": [],
         }
         if camera:
             dof = camera.data.dof

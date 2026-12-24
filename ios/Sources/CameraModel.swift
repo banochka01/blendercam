@@ -38,6 +38,8 @@ struct RemoteState: Equatable {
     var scale = 1.0
     var smooth = 0.3
     var flySpeed = 2.0
+    var torch = false
+    var torchPower = 60.0
     var takes: [Take] = []
     var lockX = false, lockY = false, lockZ = false
     var lockPan = false, lockTilt = false, level = false
@@ -366,6 +368,8 @@ final class CameraModel: ObservableObject {
         take("scale", \.scale)
         take("smooth", \.smooth)
         take("flySpeed", \.flySpeed)
+        take("torch", \.torch)
+        take("torchPower", \.torchPower)
         if let list = m["takes"] as? [[String: Any]], !isEdited("takeSmooth") {
             new.takes = list.compactMap(Take.init)
         }

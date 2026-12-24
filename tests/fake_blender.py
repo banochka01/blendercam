@@ -22,7 +22,7 @@ encoder = None
 state = {"t": "state", "camera": "Camera", "rec": False, "hold": False, "playing": False, "frame": 1,
          "fps": 24, "video": True, "scale": 1.0, "smooth": 0.3, "lockX": False, "lockY": False,
          "lockZ": True, "lockPan": False, "lockTilt": False, "level": True, "lens": 35.0,
-         "ortho": False, "dof": True, "focus": 4.2, "focusObject": None, "flySpeed": 2.0,
+         "ortho": False, "dof": True, "focus": 4.2, "focusObject": None, "flySpeed": 2.0, "torch": True, "torchPower": 60.0,
          "takes": [{"id": "a", "name": "BlenderCam 001", "seconds": 12.4, "clip": False, "active": False, "smooth": .3},
                    {"id": "b", "name": "BlenderCam 002", "seconds": 7.1, "clip": True, "active": True, "smooth": .45}]}
 
