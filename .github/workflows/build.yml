@@ -27,7 +27,7 @@ jobs:
         with: {name: addon, path: dist/}
 
   ios:
-    runs-on: macos-15-intel  # the arm64 pool is often out of machines
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: which xcodegen || brew install xcodegen
@@ -49,7 +49,7 @@ jobs:
         with: {name: ipa, path: dist/}
 
   simulator:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: which xcodegen || brew install xcodegen
